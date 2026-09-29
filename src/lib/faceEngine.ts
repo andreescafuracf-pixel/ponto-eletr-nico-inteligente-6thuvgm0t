@@ -82,6 +82,8 @@ export function calculateEyeAspectRatio(eye: Array<{ x: number; y: number }>): n
 export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   if (!vecA || !vecB || !vecA.length || !vecB.length) return 0
   const len = Math.min(vecA.length, vecB.length, 128)
+  if (len < 16) return 0
+
   let dotProduct = 0
   let normA = 0
   let normB = 0
@@ -94,6 +96,20 @@ export function cosineSimilarity(vecA: number[], vecB: number[]): number {
   }
   if (normA === 0 || normB === 0) return 0
   return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB))
+}
+
+/**
+ * Checks if a stored embedding is a valid, non-zero biometric descriptor
+ */
+export function isValidEmbedding(vec?: number[] | null): boolean {
+  if (!vec || !Array.isArray(vec) || vec.length < 16) return false
+  const checkLen = Math.min(vec.length, 128)
+  let sumSq = 0
+  for (let i = 0; i < checkLen; i++) {
+    const val = vec[i] || 0
+    sumSq += val * val
+  }
+  return sumSq > 0.001
 }
 
 /**

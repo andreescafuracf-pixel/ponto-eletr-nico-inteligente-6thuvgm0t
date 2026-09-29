@@ -8,8 +8,10 @@ import {
   isFaceApiReady,
   detectFaceAndDescriptor,
   cosineSimilarity,
+  isValidEmbedding,
 } from '@/lib/faceEngine'
 import { initQrScanner } from '@/lib/qrEngine'
+import { initQrious } from '@/lib/qrBadge'
 import {
   fetchFuncionariosAtivos,
   registrarPontoDirect,
@@ -112,10 +114,11 @@ export default function Index() {
     loadInitialData()
   })
 
-  // Initialize face-api and QR scanner
+  // Initialize face-api, QR scanner and QR generator
   useEffect(() => {
     initFaceApi()
     initQrScanner()
+    initQrious()
   }, [])
 
   // Start Camera Stream with robust constraints and error detection
@@ -254,11 +257,11 @@ export default function Index() {
       setErrorMessage(null)
       setInstruction('position')
       setFaceCentered(false)
+      setQrDetected(false)
       blinkHistoryRef.current = []
       processingLockRef.current = false
-    }, 2500)
+    }, 2800)
   }, [])
-
   // Recognition loop for Face Mode
   useEffect(() => {
     if (mode !== 'face' || !cameraActive) return
@@ -299,17 +302,17 @@ export default function Index() {
 
           if (isCentered) {
             // Liveness check: Eye blink tracking
-            // EAR below 0.21 indicates closed eyes, above 0.26 indicates open
+            // EAR below 0.23 indicates closed/squinting eyes, above 0.24 indicates open eyes
             const avgEar = ((detection.leftEyeEar || 0.3) + (detection.rightEyeEar || 0.3)) / 2
             blinkHistoryRef.current.push(avgEar)
-            if (blinkHistoryRef.current.length > 20) {
+            if (blinkHistoryRef.current.length > 25) {
               blinkHistoryRef.current.shift()
             }
 
-            // Check if user blinked (transition from high EAR -> low EAR -> high EAR)
+            // Check if user blinked (natural blink transition)
             const minEar = Math.min(...blinkHistoryRef.current)
             const maxEar = Math.max(...blinkHistoryRef.current)
-            const hasBlinked = maxEar >= 0.27 && minEar <= 0.2
+            const hasBlinked = (maxEar >= 0.24 && minEar <= 0.22) || maxEar - minEar >= 0.05
 
             if (!hasBlinked) {
               setInstruction('blink')
@@ -319,34 +322,37 @@ export default function Index() {
               processingLockRef.current = true
 
               const currentEmbedding = detection.descriptor
+              const employeesWithBio = funcionarios.filter(
+                (f) => f.ativo && isValidEmbedding(f.embedding),
+              )
+
+              if (employeesWithBio.length === 0) {
+                handlePontoFailure(
+                  'Nenhum funcionário com biometria facial cadastrada na base. Utilize o QR Code ou cadastre a foto do colaborador.',
+                )
+                return
+              }
+
               let bestMatch: Funcionario | null = null
               let highestSim = 0
 
               if (currentEmbedding && currentEmbedding.length) {
-                for (const f of funcionarios) {
-                  if (f.embedding && f.embedding.length) {
-                    const sim = cosineSimilarity(currentEmbedding, f.embedding)
-                    if (sim > highestSim) {
-                      highestSim = sim
-                      bestMatch = f
-                    }
+                for (const f of employeesWithBio) {
+                  const sim = cosineSimilarity(currentEmbedding, f.embedding)
+                  if (sim > highestSim) {
+                    highestSim = sim
+                    bestMatch = f
                   }
                 }
               }
 
-              // Match threshold: 0.60
-              if (bestMatch && highestSim >= 0.6) {
+              // Match threshold: 0.52 for robust real-world lighting and camera variation
+              if (bestMatch && highestSim >= 0.52) {
                 await handlePontoSuccess(bestMatch, 'Facial')
               } else {
-                // If there are sample employees without biometric face enrolled, check if first employee can match in demo
-                // Or inform failure
-                if (funcionarios.length > 0 && highestSim < 0.6) {
-                  handlePontoFailure(
-                    'Rosto não reconhecido na base. Posicione novamente ou use o QR Code.',
-                  )
-                } else {
-                  handlePontoFailure('Nenhum funcionário com biometria cadastrada.')
-                }
+                handlePontoFailure(
+                  'Rosto não reconhecido. Centralize o rosto com boa iluminação ou utilize o crachá QR Code.',
+                )
               }
             }
           } else {
@@ -408,24 +414,38 @@ export default function Index() {
           }
         }
 
-        // Test decode via native BarcodeDetector if available
-        if ('BarcodeDetector' in window) {
-          const barcodeDetector = new (window as any).BarcodeDetector({
-            formats: ['qr_code', 'code_128', 'ean_13'],
+        // 1. Primary: jsQR scanning on canvas pixel data
+        if (window.jsQR) {
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+          const qrCodeResult = window.jsQR(imgData.data, imgData.width, imgData.height, {
+            inversionAttempts: 'attemptBoth',
           })
-          const barcodes = await barcodeDetector.detect(canvas)
-          if (barcodes && barcodes.length > 0) {
-            const rawValue = barcodes[0].rawValue
-            processDecodedQr(rawValue)
+          if (qrCodeResult && qrCodeResult.data) {
+            processDecodedQr(qrCodeResult.data)
             return
           }
         }
 
-        // Fallback: If html5QrScanner canvas scanner is available or fallback pattern match
+        // 2. Secondary: native BarcodeDetector if available
+        if ('BarcodeDetector' in window) {
+          try {
+            const barcodeDetector = new (window as any).BarcodeDetector({
+              formats: ['qr_code', 'code_128', 'ean_13'],
+            })
+            const barcodes = await barcodeDetector.detect(canvas)
+            if (barcodes && barcodes.length > 0) {
+              const rawValue = barcodes[0].rawValue
+              processDecodedQr(rawValue)
+              return
+            }
+          } catch {
+            /* intentionally ignored */
+          }
+        }
       } catch (err) {
         // ignore scan errors
       }
-    }, 400)
+    }, 300)
 
     return () => {
       isRunning = false
@@ -458,12 +478,14 @@ export default function Index() {
 
       if (matched) {
         if (!matched.ativo) {
-          handlePontoFailure('Funcionário inativo.')
+          handlePontoFailure(`Funcionário "${matched.nome}" está desativado no sistema.`)
           return
         }
         await handlePontoSuccess(matched, 'QR')
       } else {
-        handlePontoFailure('Crachá/QR Code não encontrado.')
+        handlePontoFailure(
+          `Crachá (${cleanCode}) não encontrado no cadastro. Verifique se o QR foi impresso corretamente.`,
+        )
       }
     },
     [funcionarios, handlePontoSuccess, handlePontoFailure],

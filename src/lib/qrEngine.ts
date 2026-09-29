@@ -6,27 +6,43 @@ declare global {
   interface Window {
     Html5Qrcode?: any
     jsQR?: any
+    QRious?: any
   }
 }
 
 let qrScriptLoaded = false
+let qrLoadingPromise: Promise<boolean> | null = null
+
+const JSQR_CDN = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'
 
 export async function initQrScanner(): Promise<boolean> {
-  if (qrScriptLoaded && (window.Html5Qrcode || window.jsQR)) return true
+  if (qrScriptLoaded && window.jsQR) return true
+  if (qrLoadingPromise) return qrLoadingPromise
 
-  return new Promise((resolve) => {
-    // Inject html5-qrcode
+  qrLoadingPromise = new Promise((resolve) => {
+    if (window.jsQR) {
+      qrScriptLoaded = true
+      resolve(true)
+      return
+    }
+
     const script = document.createElement('script')
-    script.src = 'https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js'
+    script.src = JSQR_CDN
     script.async = true
     script.onload = () => {
       qrScriptLoaded = true
       resolve(true)
     }
     script.onerror = () => {
-      console.warn('Falha ao carregar html5-qrcode CDN')
+      console.warn('Falha ao carregar jsQR CDN')
       resolve(false)
     }
     document.head.appendChild(script)
   })
+
+  return qrLoadingPromise
+}
+
+export function isQrScannerReady(): boolean {
+  return qrScriptLoaded && !!window.jsQR
 }

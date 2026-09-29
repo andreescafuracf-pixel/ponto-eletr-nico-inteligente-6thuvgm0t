@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
 import { initFaceApi, detectFaceAndDescriptor } from '@/lib/faceEngine'
-import { generateQrCanvas, downloadBadgePng } from '@/lib/qrBadge'
+import { generateQrCanvas, downloadBadgePng, initQrious } from '@/lib/qrBadge'
 import {
   User,
   Camera,
@@ -192,8 +192,9 @@ export default function CadastrarFuncionario() {
 
   useEffect(() => {
     if (step === 2) {
-      // Warm up face-api asynchronously in parallel
+      // Warm up face-api and QR generator asynchronously in parallel
       initFaceApi().catch(console.warn)
+      initQrious().catch(console.warn)
       startCamera()
     } else {
       stopCamera()

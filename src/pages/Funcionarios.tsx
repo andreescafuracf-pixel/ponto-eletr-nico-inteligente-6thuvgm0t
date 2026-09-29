@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
 import { useRealtime } from '@/hooks/use-realtime'
 import type { Funcionario } from '@/types/ponto'
-import { generateQrCanvas, downloadBadgePng } from '@/lib/qrBadge'
+import { generateQrCanvas, downloadBadgePng, initQrious } from '@/lib/qrBadge'
 import {
   Users,
   Search,
@@ -63,6 +63,7 @@ export default function Funcionarios() {
   }
 
   useEffect(() => {
+    initQrious().catch(console.warn)
     loadFuncionarios()
   }, [])
 

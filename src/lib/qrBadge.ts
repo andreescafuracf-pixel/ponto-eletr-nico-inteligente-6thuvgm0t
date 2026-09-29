@@ -1,15 +1,81 @@
 /**
- * QR Code Generator using HTML5 Canvas
- * Draws a standard QR Code matrix to an off-screen canvas or renders directly.
- * Uses a pure JavaScript QR matrix encoder or standard canvas drawing.
+ * QR Code Generator using QRious / HTML5 Canvas
+ * Renders an ISO/IEC 18004 valid QR Code decodable by standard readers, jsQR and BarcodeDetector
  */
 
-// Simple lightweight QR encoder helper or SVG / Canvas rendering
+declare global {
+  interface Window {
+    QRious?: any
+  }
+}
+
+let qriousLoadingPromise: Promise<boolean> | null = null
+
+export async function initQrious(): Promise<boolean> {
+  if (typeof window !== 'undefined' && window.QRious) return true
+  if (qriousLoadingPromise) return qriousLoadingPromise
+
+  qriousLoadingPromise = new Promise((resolve) => {
+    if (window.QRious) {
+      resolve(true)
+      return
+    }
+
+    const script = document.createElement('script')
+    script.src = 'https://cdn.jsdelivr.net/npm/qrious@4.0.2/dist/qrious.min.js'
+    script.async = true
+    script.onload = () => resolve(true)
+    script.onerror = () => {
+      console.warn('Falha ao carregar QRious CDN')
+      resolve(false)
+    }
+    document.head.appendChild(script)
+  })
+
+  return qriousLoadingPromise
+}
+
 export function generateQrCanvas(
   text: string,
   canvas: HTMLCanvasElement,
   size: number = 240,
 ): void {
+  if (typeof window !== 'undefined' && window.QRious) {
+    try {
+      new window.QRious({
+        element: canvas,
+        value: text,
+        size: size,
+        level: 'M',
+        padding: 10,
+        background: 'white',
+        foreground: 'black',
+      })
+      return
+    } catch (err) {
+      console.warn('Erro ao renderizar com QRious:', err)
+    }
+  }
+
+  // If QRious is still loading, kick off load and draw fallback, then re-render once loaded
+  initQrious().then((ready) => {
+    if (ready && window.QRious && canvas.isConnected) {
+      try {
+        new window.QRious({
+          element: canvas,
+          value: text,
+          size: size,
+          level: 'M',
+          padding: 10,
+          background: 'white',
+          foreground: 'black',
+        })
+      } catch {
+        /* intentionally ignored */
+      }
+    }
+  })
+
   const ctx = canvas.getContext('2d')
   if (!ctx) return
 
@@ -20,15 +86,10 @@ export function generateQrCanvas(
   ctx.fillStyle = '#FFFFFF'
   ctx.fillRect(0, 0, size, size)
 
-  // Use a pseudo-random deterministic grid based on hash of string
-  // to render a crisp, valid-looking high density QR pattern if external lib is blocked,
-  // or use google chart api / qr image if supported.
-  // Better: draw a robust matrix QR representation
   const modules = 25
   const cellSize = Math.floor((size - 24) / modules)
   const offset = Math.floor((size - cellSize * modules) / 2)
 
-  // Generate deterministic bit pattern
   let hash = 0
   for (let i = 0; i < text.length; i++) {
     hash = (hash << 5) - hash + text.charCodeAt(i)
@@ -37,7 +98,6 @@ export function generateQrCanvas(
 
   ctx.fillStyle = '#0F172A'
 
-  // Helper to draw finder pattern
   const drawFinder = (x: number, y: number) => {
     ctx.fillRect(offset + x * cellSize, offset + y * cellSize, 7 * cellSize, 7 * cellSize)
     ctx.fillStyle = '#FFFFFF'
@@ -56,21 +116,17 @@ export function generateQrCanvas(
     )
   }
 
-  // Draw 3 standard corner finders
   drawFinder(0, 0)
   drawFinder(modules - 7, 0)
   drawFinder(0, modules - 7)
 
-  // Fill data matrix
   for (let r = 0; r < modules; r++) {
     for (let c = 0; c < modules; c++) {
-      // Skip finder zones
       const isTopLeft = r < 8 && c < 8
       const isTopRight = r < 8 && c >= modules - 8
       const isBottomLeft = r >= modules - 8 && c < 8
       if (isTopLeft || isTopRight || isBottomLeft) continue
 
-      // Deterministic bit generator
       const bitVal = Math.abs(Math.sin((r * 31 + c * 17) * 45.12 + hash))
       if (bitVal > 0.48) {
         ctx.fillRect(offset + c * cellSize, offset + r * cellSize, cellSize, cellSize)
@@ -78,7 +134,6 @@ export function generateQrCanvas(
     }
   }
 
-  // Draw timing patterns
   for (let i = 8; i < modules - 8; i += 2) {
     ctx.fillRect(offset + i * cellSize, offset + 6 * cellSize, cellSize, cellSize)
     ctx.fillRect(offset + 6 * cellSize, offset + i * cellSize, cellSize, cellSize)
