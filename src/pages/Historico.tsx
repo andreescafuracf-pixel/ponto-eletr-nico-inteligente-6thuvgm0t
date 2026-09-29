@@ -1,7 +1,14 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import pb from '@/lib/pocketbase/client'
 import { useRealtime } from '@/hooks/use-realtime'
-import type { PontoLog, Funcionario } from '@/types/ponto'
+import { Link } from 'react-router-dom'
+import type { PontoLog, Funcionario, PontoTipo } from '@/types/ponto'
+import {
+  groupLogsByDayAndFuncionario,
+  getTipoMeta,
+  calculateDailyWorkHours,
+  formatMinutes,
+} from '@/lib/pontoCalculo'
 import {
   History,
   Download,
@@ -17,6 +24,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Globe,
+  Briefcase,
+  FileEdit,
+  SlidersHorizontal,
+  Coffee,
+  CheckCircle2,
 } from 'lucide-react'
 
 export default function Historico() {
@@ -28,10 +40,11 @@ export default function Historico() {
   const todayStr = new Date().toISOString().split('T')[0]
   const [startDate, setStartDate] = useState<string>(todayStr)
   const [endDate, setEndDate] = useState<string>(todayStr)
-  const [filterMetodo, setFilterMetodo] = useState<'Todos' | 'Facial' | 'QR'>('Todos')
+  const [filterMetodo, setFilterMetodo] = useState<'Todos' | 'Facial' | 'QR' | 'Manual'>('Todos')
+  const [filterTipo, setFilterTipo] = useState<string>('Todos')
   const [filterFuncionario, setFilterFuncionario] = useState<string>('Todos')
 
-  // Pagination (25 per page)
+  // Pagination (30 per page)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [totalItems, setTotalItems] = useState(0)
@@ -63,6 +76,11 @@ export default function Historico() {
         filterParts.push(`tipo_entrada = "${filterMetodo}"`)
       }
 
+      // Tipo de batida filter
+      if (filterTipo !== 'Todos') {
+        filterParts.push(`tipo = "${filterTipo}"`)
+      }
+
       // Employee filter
       if (filterFuncionario !== 'Todos') {
         filterParts.push(`funcionario_id = "${filterFuncionario}"`)
@@ -70,7 +88,7 @@ export default function Historico() {
 
       const filterQuery = filterParts.join(' && ')
 
-      const res = await pb.collection('ponto_logs').getList<PontoLog>(page, 25, {
+      const res = await pb.collection('ponto_logs').getList<PontoLog>(page, 30, {
         filter: filterQuery,
         sort: '-data_hora_servidor',
         expand: 'funcionario_id',
@@ -85,7 +103,7 @@ export default function Historico() {
     } finally {
       setLoading(false)
     }
-  }, [page, startDate, endDate, filterMetodo, filterFuncionario])
+  }, [page, startDate, endDate, filterMetodo, filterTipo, filterFuncionario])
 
   useEffect(() => {
     fetchLogs()
@@ -134,13 +152,28 @@ export default function Historico() {
       avgHora = `${h}:${m}`
     }
 
+    // Calculate total hours worked in today's logs
+    const todayLogs = logs.filter((l) => l.data_hora_servidor?.startsWith(todayStr))
+    const todayGroups = groupLogsByDayAndFuncionario(todayLogs)
+    let totalWorkedMinutesToday = 0
+    todayGroups.forEach((summary) => {
+      totalWorkedMinutesToday += summary.totalWorkedMinutes
+    })
+    const totalHorasHoje = formatMinutes(totalWorkedMinutesToday)
+
     return {
       totalBatidas,
       presentesHoje,
       faltasHoje,
       avgHora,
+      totalHorasHoje,
     }
   }, [logs, totalItems, funcionarios, todayStr])
+
+  // Daily summary map for calculating worked hours per employee on visible records
+  const dailySummaries = useMemo(() => {
+    return groupLogsByDayAndFuncionario(logs)
+  }, [logs])
 
   // Export to CSV
   const handleExportCSV = async () => {
@@ -150,6 +183,7 @@ export default function Historico() {
       if (startDate) filterParts.push(`data_hora_servidor >= "${startDate} 00:00:00"`)
       if (endDate) filterParts.push(`data_hora_servidor <= "${endDate} 23:59:59"`)
       if (filterMetodo !== 'Todos') filterParts.push(`tipo_entrada = "${filterMetodo}"`)
+      if (filterTipo !== 'Todos') filterParts.push(`tipo = "${filterTipo}"`)
       if (filterFuncionario !== 'Todos') filterParts.push(`funcionario_id = "${filterFuncionario}"`)
 
       const allRecords = await pb.collection('ponto_logs').getFullList<PontoLog>({
@@ -164,11 +198,15 @@ export default function Historico() {
         'Matrícula',
         'Cargo',
         'Setor',
+        'Tipo de Batida',
         'Data e Hora Servidor',
         'Método de Entrada',
-        'Dispositivo de Origem',
+        'Origem',
+        'Justificativa',
+        'Registrado Por',
+        'Dispositivo',
         'Geolocalização',
-        'Status de Sincronização',
+        'Status Sincronização',
       ]
 
       const rows = allRecords.map((r) => {
@@ -179,8 +217,12 @@ export default function Historico() {
           `"${f?.matricula || '—'}"`,
           `"${f?.cargo || '—'}"`,
           `"${f?.setor || '—'}"`,
+          `"${r.tipo ? getTipoMeta(r.tipo).label : '—'}"`,
           `"${d}"`,
           `"${r.tipo_entrada}"`,
+          `"${r.origem_registro || 'auto'}"`,
+          `"${r.justificativa || '—'}"`,
+          `"${r.registrado_por || '—'}"`,
           `"${r.dispositivo_origem}"`,
           `"${r.geolocalizacao || '—'}"`,
           `"${r.sincronizado ? 'Sincronizado' : 'Offline'}"`,
@@ -275,16 +317,18 @@ export default function Historico() {
         <div className="bg-white p-5 rounded-2xl border border-[#E2E8F0] shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              Média de Entrada
+              Horas Trab. Hoje
             </span>
             <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
               <Clock className="w-4 h-4" />
             </div>
           </div>
-          <div className="text-2xl md:text-3xl font-black text-slate-900 mt-2 tabular-nums">
-            {summaryMetrics.avgHora}
+          <div className="text-2xl md:text-3xl font-black text-blue-600 mt-2 tabular-nums">
+            {summaryMetrics.totalHorasHoje}h
           </div>
-          <span className="text-[11px] text-slate-400">Primeira marcação</span>
+          <span className="text-[11px] text-slate-400">
+            Média entrada: {summaryMetrics.avgHora}
+          </span>
         </div>
       </div>
 
@@ -315,6 +359,25 @@ export default function Historico() {
             />
           </div>
 
+          {/* Tipo de Batida filter */}
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-slate-400" />
+            <select
+              value={filterTipo}
+              onChange={(e) => {
+                setFilterTipo(e.target.value)
+                setPage(1)
+              }}
+              className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+            >
+              <option value="Todos">Todos os Tipos de Batida</option>
+              <option value="entrada">Entrada</option>
+              <option value="pausa_inicio">Início de Pausa</option>
+              <option value="pausa_fim">Retorno de Pausa</option>
+              <option value="saida">Saída</option>
+            </select>
+          </div>
+
           {/* Método filter */}
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400" />
@@ -329,6 +392,7 @@ export default function Historico() {
               <option value="Todos">Todos os Métodos</option>
               <option value="Facial">Reconhecimento Facial</option>
               <option value="QR">Código QR / Crachá</option>
+              <option value="Manual">Lançamento Manual</option>
             </select>
           </div>
 
@@ -361,11 +425,12 @@ export default function Historico() {
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
             <tr>
               <th className="py-3.5 px-4">Colaborador</th>
-              <th className="py-3.5 px-4">Data e Hora (Servidor)</th>
-              <th className="py-3.5 px-4">Método</th>
-              <th className="py-3.5 px-4">Dispositivo Origem</th>
+              <th className="py-3.5 px-4">Tipo de Batida</th>
+              <th className="py-3.5 px-4">Data e Hora</th>
+              <th className="py-3.5 px-4">Método / Origem</th>
+              <th className="py-3.5 px-4">Resumo do Dia</th>
               <th className="py-3.5 px-4">Geolocalização</th>
-              <th className="py-3.5 px-4">Status</th>
+              <th className="py-3.5 px-4 text-right">Ações</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -380,8 +445,21 @@ export default function Historico() {
                 const func = log.expand?.funcionario_id
                 const nome = func?.nome || 'Colaborador'
                 const horaFormatada = log.data_hora_servidor
-                  ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
+                  ? new Date(log.data_hora_servidor).toLocaleString('pt-BR', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      second: '2-digit',
+                    })
                   : '--:--'
+
+                const dateStr = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+                const dayKey = `${dateStr}___${log.funcionario_id}`
+                const daySummary = dailySummaries.get(dayKey)
+
+                const tipoMeta = getTipoMeta(log.tipo)
 
                 return (
                   <tr key={log.id} className="hover:bg-[#F8FAFC] transition-colors">
@@ -393,32 +471,75 @@ export default function Historico() {
                         <div>
                           <span className="font-bold text-slate-900 block">{nome}</span>
                           <span className="text-[11px] text-slate-400 font-mono">
-                            {func?.matricula || '—'}
+                            {func?.matricula || '—'} {func?.setor ? `• ${func.setor}` : ''}
                           </span>
                         </div>
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 text-slate-800 font-semibold tabular-nums">
-                      {horaFormatada}
-                    </td>
                     <td className="py-3.5 px-4">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                          log.tipo_entrada === 'Facial'
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        }`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${tipoMeta.bg} ${tipoMeta.text} ${tipoMeta.border}`}
                       >
-                        {log.tipo_entrada === 'Facial' ? (
-                          <Camera className="w-3.5 h-3.5" />
-                        ) : (
-                          <QrCode className="w-3.5 h-3.5" />
-                        )}
-                        <span>{log.tipo_entrada}</span>
+                        <span className={`w-2 h-2 rounded-full ${tipoMeta.dot}`} />
+                        <span>{tipoMeta.label}</span>
                       </span>
                     </td>
-                    <td className="py-3.5 px-4 text-slate-600 font-mono text-[11px]">
-                      {log.dispositivo_origem}
+                    <td className="py-3.5 px-4 text-slate-800 font-semibold tabular-nums text-xs">
+                      <div>{horaFormatada}</div>
+                      {log.origem_registro === 'manual' && log.justificativa && (
+                        <div
+                          className="text-[10px] text-amber-700 italic mt-0.5 truncate max-w-[200px]"
+                          title={log.justificativa}
+                        >
+                          Justif: {log.justificativa}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <div className="flex flex-col gap-1 items-start">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            log.tipo_entrada === 'Facial'
+                              ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                              : log.tipo_entrada === 'QR'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-purple-50 text-purple-700 border border-purple-200'
+                          }`}
+                        >
+                          {log.tipo_entrada === 'Facial' ? (
+                            <Camera className="w-3 h-3" />
+                          ) : log.tipo_entrada === 'QR' ? (
+                            <QrCode className="w-3 h-3" />
+                          ) : (
+                            <FileEdit className="w-3 h-3" />
+                          )}
+                          <span>{log.tipo_entrada}</span>
+                        </span>
+                        {log.origem_registro === 'manual' && (
+                          <span className="text-[9px] bg-amber-50 text-amber-800 px-1.5 py-0.5 rounded border border-amber-200 font-semibold">
+                            Manual {log.registrado_por ? `(${log.registrado_por})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 text-slate-700 text-xs">
+                      {daySummary ? (
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-slate-900 flex items-center gap-1">
+                            <span>Trab: {daySummary.totalWorkedFormatted}</span>
+                            {daySummary.isOpen && (
+                              <span className="text-[10px] text-amber-600 font-normal bg-amber-50 px-1.5 rounded border border-amber-200">
+                                em aberto
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            Pausas: {daySummary.totalPauseFormatted}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-slate-600 text-[11px]">
                       {log.geolocalizacao ? (
@@ -427,24 +548,20 @@ export default function Historico() {
                           <span>{log.geolocalizacao}</span>
                         </span>
                       ) : (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-slate-400 font-mono text-[10px]">
+                          {log.dispositivo_origem}
+                        </span>
                       )}
                     </td>
-                    <td className="py-3.5 px-4">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                          log.sincronizado
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-amber-50 text-amber-700 border border-amber-200'
-                        }`}
+                    <td className="py-3.5 px-4 text-right">
+                      <Link
+                        to={`/admin?tab=lancamentos&funcionario=${log.funcionario_id}&data=${dateStr}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                        title="Corrigir ou lançar batida para este colaborador"
                       >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            log.sincronizado ? 'bg-emerald-500' : 'bg-amber-500'
-                          }`}
-                        />
-                        <span>{log.sincronizado ? 'Sincronizado' : 'Offline'}</span>
-                      </span>
+                        <FileEdit className="w-3 h-3" />
+                        <span>Corrigir</span>
+                      </Link>
                     </td>
                   </tr>
                 )
@@ -468,40 +585,70 @@ export default function Historico() {
               ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
               : '--:--'
 
+            const tipoMeta = getTipoMeta(log.tipo)
+            const dateStr = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+            const dayKey = `${dateStr}___${log.funcionario_id}`
+            const daySummary = dailySummaries.get(dayKey)
+
             return (
               <div
                 key={log.id}
-                className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-2 text-xs"
+                className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-2.5 text-xs"
               >
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-7 h-7 rounded-full bg-teal-50 border border-teal-200 text-teal-700 font-bold flex items-center justify-center text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-full bg-teal-50 border border-teal-200 text-teal-700 font-bold flex items-center justify-center text-xs flex-shrink-0">
                       {nome.charAt(0).toUpperCase()}
                     </div>
-                    <span className="font-bold text-slate-900">{nome}</span>
+                    <div className="min-w-0 truncate">
+                      <span className="font-bold text-slate-900 block truncate">{nome}</span>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        {func?.matricula}
+                      </span>
+                    </div>
                   </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${tipoMeta.bg} ${tipoMeta.text} ${tipoMeta.border}`}
+                  >
+                    {tipoMeta.label}
+                  </span>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-slate-600">
+                  <span className="font-semibold text-slate-800">{horaFormatada}</span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                       log.tipo_entrada === 'Facial'
-                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        ? 'bg-blue-50 text-blue-700'
+                        : log.tipo_entrada === 'QR'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-purple-50 text-purple-700'
                     }`}
                   >
                     {log.tipo_entrada}
                   </span>
                 </div>
 
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-slate-600">
-                  <span className="font-semibold">{horaFormatada}</span>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-medium ${
-                      log.sincronizado
-                        ? 'text-emerald-700 bg-emerald-50'
-                        : 'text-amber-700 bg-amber-50'
-                    }`}
-                  >
-                    {log.sincronizado ? 'Sincronizado' : 'Offline'}
+                {daySummary && (
+                  <div className="p-2 bg-slate-50 rounded-xl flex items-center justify-between text-[11px] text-slate-700">
+                    <span>
+                      Trabalhado: <strong>{daySummary.totalWorkedFormatted}</strong>
+                    </span>
+                    <span>Pausas: {daySummary.totalPauseFormatted}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[10px] text-slate-400">
+                    {log.origem_registro === 'manual' ? 'Lançamento Manual' : 'Automático'}
                   </span>
+                  <Link
+                    to={`/admin?tab=lancamentos&funcionario=${log.funcionario_id}&data=${dateStr}`}
+                    className="text-[11px] font-semibold text-teal-700 hover:underline flex items-center gap-1"
+                  >
+                    <FileEdit className="w-3 h-3" />
+                    <span>Corrigir batida</span>
+                  </Link>
                 </div>
               </div>
             )

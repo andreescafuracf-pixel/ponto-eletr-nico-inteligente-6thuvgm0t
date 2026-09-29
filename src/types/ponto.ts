@@ -1,5 +1,9 @@
 import type { RecordModel } from 'pocketbase'
 
+export type PontoTipo = 'entrada' | 'saida' | 'pausa_inicio' | 'pausa_fim'
+export type OrigemRegistro = 'auto' | 'manual'
+export type TipoEntrada = 'Facial' | 'QR' | 'Manual'
+
 export interface Funcionario extends RecordModel {
   nome: string
   matricula: string
@@ -20,11 +24,15 @@ export interface PontoLog extends RecordModel {
   }
   data_hora_servidor: string
   data_hora_cliente?: string
-  tipo_entrada: 'Facial' | 'QR'
+  tipo_entrada: TipoEntrada
   dispositivo_origem: string
   geolocalizacao?: string
   sincronizado: boolean
   local_id?: string
+  tipo?: PontoTipo
+  origem_registro?: OrigemRegistro
+  justificativa?: string
+  registrado_por?: string
 }
 
 export interface PendingClockIn {
@@ -33,9 +41,22 @@ export interface PendingClockIn {
   funcionario_nome: string
   matricula: string
   data_hora_cliente: string
-  tipo_entrada: 'Facial' | 'QR'
+  tipo_entrada: TipoEntrada
   dispositivo_origem: string
   geolocalizacao?: string
+  tipo?: PontoTipo
+  origem_registro?: OrigemRegistro
+  justificativa?: string
+  registrado_por?: string
   retryCount?: number
   created_at: number
+}
+
+export interface SystemUser {
+  id: string
+  email: string
+  name?: string
+  verified: boolean
+  created: string
+  updated?: string
 }

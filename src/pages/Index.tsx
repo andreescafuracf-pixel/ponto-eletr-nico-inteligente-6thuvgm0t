@@ -17,7 +17,8 @@ import {
   registrarPontoDirect,
   getCurrentCoordinates,
 } from '@/services/pontoService'
-import type { Funcionario, PontoLog } from '@/types/ponto'
+import type { Funcionario, PontoLog, PontoTipo } from '@/types/ponto'
+import { inferNextTipo, getTipoMeta } from '@/lib/pontoCalculo'
 import pb from '@/lib/pocketbase/client'
 import {
   Camera,
@@ -32,6 +33,11 @@ import {
   Loader2,
   RefreshCw,
   VideoOff,
+  AlertTriangle,
+  LogIn,
+  LogOut,
+  Coffee,
+  PlayCircle,
 } from 'lucide-react'
 
 export default function Index() {
@@ -62,7 +68,8 @@ export default function Index() {
     matricula: string
     hora: string
     avatarChar: string
-    tipo: 'Facial' | 'QR'
+    tipoEntrada: 'Facial' | 'QR'
+    tipoPonto: PontoTipo
     offline?: boolean
   } | null>(null)
 
@@ -201,9 +208,8 @@ export default function Index() {
 
   // Handle successful registration flow
   const handlePontoSuccess = useCallback(
-    async (func: Funcionario, tipo: 'Facial' | 'QR') => {
+    async (func: Funcionario, tipoEntrada: 'Facial' | 'QR') => {
       processingLockRef.current = true
-      playSuccessChime()
 
       const now = new Date()
       const timeStr = now.toLocaleTimeString('pt-BR', {
@@ -212,29 +218,69 @@ export default function Index() {
         second: '2-digit',
       })
 
+      // Calculate offline fallback inferred sequence type
+      const todayPrefix = now.toISOString().slice(0, 10)
+      const empLogsToday = recentLogs.filter(
+        (l) => l.funcionario_id === func.id && l.data_hora_servidor?.startsWith(todayPrefix),
+      )
+      const inferredOfflineTipo = inferNextTipo(empLogsToday)
+
       const geo = await getCurrentCoordinates()
 
       const result = await registrarPontoDirect({
         funcionario_id: func.id,
         funcionario_nome: func.nome,
         matricula: func.matricula,
-        tipo_entrada: tipo,
+        tipo_entrada: tipoEntrada,
+        tipo: inferredOfflineTipo,
         geolocalizacao: geo,
       })
+
+      if (result.duplicate) {
+        playErrorTone()
+        setErrorMessage('Batida já registrada há pouco. Aguarde 2 minutos.')
+        setTimeout(() => {
+          setErrorMessage(null)
+          setInstruction('position')
+          setFaceCentered(false)
+          setQrDetected(false)
+          blinkHistoryRef.current = []
+          processingLockRef.current = false
+        }, 2800)
+        return
+      }
+
+      if (!result.ok) {
+        playErrorTone()
+        setErrorMessage(result.error || 'Erro ao registrar ponto')
+        setTimeout(() => {
+          setErrorMessage(null)
+          setInstruction('position')
+          setFaceCentered(false)
+          setQrDetected(false)
+          blinkHistoryRef.current = []
+          processingLockRef.current = false
+        }, 2800)
+        return
+      }
+
+      playSuccessChime()
+      const finalTipo: PontoTipo = result.tipo || result.record?.tipo || inferredOfflineTipo
 
       setSuccessInfo({
         nome: func.nome,
         matricula: func.matricula,
         hora: timeStr,
         avatarChar: func.nome.charAt(0).toUpperCase(),
-        tipo,
+        tipoEntrada,
+        tipoPonto: finalTipo,
         offline: result.offline,
       })
 
       refreshPendingCount()
       loadInitialData()
 
-      // Keep overlay for 3.2 seconds then resume scanning
+      // Keep overlay for 3.4 seconds then resume scanning
       setTimeout(() => {
         setSuccessInfo(null)
         setInstruction('position')
@@ -242,9 +288,9 @@ export default function Index() {
         setQrDetected(false)
         blinkHistoryRef.current = []
         processingLockRef.current = false
-      }, 3200)
+      }, 3400)
     },
-    [loadInitialData, refreshPendingCount],
+    [loadInitialData, refreshPendingCount, recentLogs],
   )
 
   // Handle identification failure
@@ -656,38 +702,75 @@ export default function Index() {
           )}
 
           {/* SUCCESS OVERLAY CARD */}
-          {successInfo && (
-            <div className="absolute inset-0 z-30 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="w-full max-w-sm bg-[#ECFDF5] border-2 border-emerald-500 rounded-2xl p-6 text-center shadow-2xl animate-slide-up-success">
-                <div className="w-14 h-14 rounded-full bg-emerald-500 text-white flex items-center justify-center mx-auto mb-3 shadow-lg shadow-emerald-600/30">
-                  <CheckCircle2 className="w-8 h-8" />
-                </div>
-                <div className="text-emerald-800 font-bold text-lg uppercase tracking-wide">
-                  Ponto Registrado!
-                </div>
-                <div className="mt-3 flex items-center justify-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-emerald-200 text-emerald-900 font-bold text-base flex items-center justify-center border border-emerald-300">
-                    {successInfo.avatarChar}
+          {successInfo &&
+            (() => {
+              const meta = getTipoMeta(successInfo.tipoPonto)
+              const isEntrada = successInfo.tipoPonto === 'entrada'
+              const isSaida = successInfo.tipoPonto === 'saida'
+              const isPausa =
+                successInfo.tipoPonto === 'pausa_inicio' || successInfo.tipoPonto === 'pausa_fim'
+
+              const cardBg = isEntrada
+                ? 'bg-[#ECFDF5] border-emerald-500 text-emerald-900'
+                : isSaida
+                  ? 'bg-[#FFF1F2] border-rose-500 text-rose-900'
+                  : 'bg-[#FFFBEB] border-amber-500 text-amber-900'
+
+              const badgeBg = isEntrada
+                ? 'bg-emerald-600 text-white'
+                : isSaida
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-amber-600 text-white'
+
+              return (
+                <div className="absolute inset-0 z-30 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div
+                    className={`w-full max-w-sm border-2 rounded-3xl p-6 text-center shadow-2xl animate-slide-up-success ${cardBg}`}
+                  >
+                    {/* Action Icon Header */}
+                    <div
+                      className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-lg ${badgeBg}`}
+                    >
+                      {isEntrada && <LogIn className="w-9 h-9" />}
+                      {isSaida && <LogOut className="w-9 h-9" />}
+                      {successInfo.tipoPonto === 'pausa_inicio' && <Coffee className="w-9 h-9" />}
+                      {successInfo.tipoPonto === 'pausa_fim' && <PlayCircle className="w-9 h-9" />}
+                    </div>
+
+                    {/* Status Banner */}
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2 shadow-sm border border-black/10 bg-white/80">
+                      <span className={`w-2.5 h-2.5 rounded-full ${meta.dot} animate-pulse`} />
+                      <span>{meta.actionName}</span>
+                    </div>
+
+                    <h3 className="font-bold text-lg text-slate-900">
+                      Ponto registrado: {successInfo.nome}
+                    </h3>
+                    <p className="text-xs text-slate-600 font-medium mt-0.5">
+                      {meta.actionName} às{' '}
+                      <span className="font-bold text-slate-900">{successInfo.hora}</span>
+                    </p>
+
+                    <div className="mt-4 pt-3 border-t border-black/10 flex items-center justify-between text-xs text-slate-700">
+                      <span className="font-mono text-[11px]">
+                        Matrícula: {successInfo.matricula}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full font-semibold text-[11px] bg-white/80 border border-slate-300">
+                        {successInfo.tipoEntrada === 'Facial'
+                          ? 'Reconhecimento Facial'
+                          : 'Crachá QR Code'}
+                      </span>
+                    </div>
+
+                    {successInfo.offline && (
+                      <p className="mt-3 text-[11px] font-semibold text-amber-800 bg-amber-100/90 border border-amber-300 px-2 py-1 rounded-lg">
+                        Salvo localmente (offline) — sincronizará com a rede.
+                      </p>
+                    )}
                   </div>
-                  <div className="text-left">
-                    <h4 className="font-bold text-slate-900 text-base">{successInfo.nome}</h4>
-                    <p className="text-xs text-slate-600">Matrícula: {successInfo.matricula}</p>
-                  </div>
                 </div>
-                <div className="mt-4 pt-3 border-t border-emerald-200/80 flex items-center justify-between text-xs text-emerald-800">
-                  <span className="font-semibold">Horário: {successInfo.hora}</span>
-                  <span className="px-2 py-0.5 bg-emerald-100 rounded-full font-medium border border-emerald-200">
-                    {successInfo.tipo === 'Facial' ? 'Reconhecimento Facial' : 'Crachá QR Code'}
-                  </span>
-                </div>
-                {successInfo.offline && (
-                  <p className="mt-2 text-[11px] font-semibold text-amber-700 bg-amber-100/80 px-2 py-1 rounded">
-                    Salvo localmente (offline) — sincronizará com a rede.
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
+              )
+            })()}
 
           {/* ERROR OVERLAY CARD */}
           {errorMessage && (
@@ -812,15 +895,26 @@ export default function Index() {
                       <div className="text-xs font-bold text-slate-800 tabular-nums">
                         {horaFormatada}
                       </div>
-                      <span
-                        className={`inline-block px-1.5 py-0.5 text-[9px] font-bold rounded ${
-                          log.tipo_entrada === 'Facial'
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        }`}
-                      >
-                        {log.tipo_entrada}
-                      </span>
+                      <div className="flex items-center justify-end gap-1 mt-0.5">
+                        {log.tipo && (
+                          <span
+                            className={`px-1.5 py-0.5 text-[9px] font-bold rounded border ${getTipoMeta(log.tipo).bg} ${getTipoMeta(log.tipo).text} ${getTipoMeta(log.tipo).border}`}
+                          >
+                            {getTipoMeta(log.tipo).label}
+                          </span>
+                        )}
+                        <span
+                          className={`inline-block px-1 py-0.5 text-[9px] font-bold rounded ${
+                            log.tipo_entrada === 'Facial'
+                              ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                              : log.tipo_entrada === 'QR'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-purple-50 text-purple-700 border border-purple-200'
+                          }`}
+                        >
+                          {log.tipo_entrada}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )

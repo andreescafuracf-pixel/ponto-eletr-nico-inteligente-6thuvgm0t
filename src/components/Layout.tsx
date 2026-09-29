@@ -6,6 +6,7 @@ import {
   UserPlus,
   History,
   Users,
+  ShieldAlert,
   LogOut,
   Menu,
   X,
@@ -33,6 +34,7 @@ export default function Layout() {
     { name: 'Cadastros', path: '/funcionarios/cadastrar', icon: UserPlus },
     { name: 'Histórico', path: '/historico', icon: History },
     { name: 'Funcionários', path: '/funcionarios', icon: Users },
+    { name: 'Administração', path: '/admin', icon: ShieldAlert },
   ]
 
   const userName = user?.name || user?.email || 'Administrador'

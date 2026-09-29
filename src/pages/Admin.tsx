@@ -1,0 +1,1464 @@
+import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import pb from '@/lib/pocketbase/client'
+import { useAuth } from '@/contexts/AuthContext'
+import type { Funcionario, PontoLog, PontoTipo, SystemUser } from '@/types/ponto'
+import {
+  calculateDailyWorkHours,
+  formatMinutes,
+  getTipoMeta,
+  extractTimeHHMM,
+} from '@/lib/pontoCalculo'
+import {
+  ShieldAlert,
+  BarChart3,
+  Users2,
+  CalendarDays,
+  FileSpreadsheet,
+  Download,
+  Plus,
+  Trash2,
+  Edit3,
+  Search,
+  CheckCircle2,
+  AlertCircle,
+  KeyRound,
+  UserCheck,
+  UserX,
+  Clock,
+  Sparkles,
+  Lock,
+  RefreshCw,
+  Sliders,
+  Filter,
+} from 'lucide-react'
+
+export default function Admin() {
+  const { user } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  // Active Tab: 'relatorios' | 'usuarios' | 'lancamentos'
+  const initialTab = searchParams.get('tab') || 'relatorios'
+  const [activeTab, setActiveTab] = useState<'relatorios' | 'usuarios' | 'lancamentos'>(
+    initialTab === 'usuarios' || initialTab === 'lancamentos' ? initialTab : 'relatorios',
+  )
+
+  // Keep query param updated
+  const handleTabChange = (tab: 'relatorios' | 'usuarios' | 'lancamentos') => {
+    setActiveTab(tab)
+    setSearchParams((prev) => {
+      prev.set('tab', tab)
+      return prev
+    })
+  }
+
+  // Common data
+  const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
+  const [loadingCommon, setLoadingCommon] = useState(true)
+
+  useEffect(() => {
+    pb.collection('funcionarios')
+      .getFullList<Funcionario>({ sort: 'nome' })
+      .then((res) => {
+        setFuncionarios(res)
+        setLoadingCommon(false)
+      })
+      .catch((err) => {
+        console.warn('Erro ao carregar lista de funcionários:', err)
+        setLoadingCommon(false)
+      })
+  }, [])
+
+  // -------------------------------------------------------------
+  // TAB 1: RELATÓRIOS MENSAIS
+  // -------------------------------------------------------------
+  const now = new Date()
+  const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear())
+  const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth() + 1) // 1-12
+  const [expectedStartHour, setExpectedStartHour] = useState<string>('08:00')
+  const [reportSearch, setReportSearch] = useState('')
+  const [reportLogs, setReportLogs] = useState<PontoLog[]>([])
+  const [loadingReport, setLoadingReport] = useState(false)
+
+  const monthNames = [
+    'Janeiro',
+    'Fevereiro',
+    'Março',
+    'Abril',
+    'Maio',
+    'Junho',
+    'Julho',
+    'Agosto',
+    'Setembro',
+    'Outubro',
+    'Novembro',
+    'Dezembro',
+  ]
+
+  // Calculate working days (segunda a sexta) in chosen month/year
+  const totalWorkingDaysInMonth = useMemo(() => {
+    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate()
+    let count = 0
+    for (let day = 1; day <= daysInMonth; day++) {
+      const d = new Date(selectedYear, selectedMonth - 1, day)
+      const dayOfWeek = d.getDay()
+      if (dayOfWeek !== 0 && dayOfWeek !== 6) {
+        count++
+      }
+    }
+    return count
+  }, [selectedYear, selectedMonth])
+
+  // Fetch all logs for the chosen month
+  const fetchReportLogs = useCallback(async () => {
+    setLoadingReport(true)
+    try {
+      const startStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01 00:00:00`
+      const lastDay = new Date(selectedYear, selectedMonth, 0).getDate()
+      const endStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')} 23:59:59`
+
+      const records = await pb.collection('ponto_logs').getFullList<PontoLog>({
+        filter: `data_hora_servidor >= "${startStr}" && data_hora_servidor <= "${endStr}"`,
+        sort: 'data_hora_servidor',
+      })
+      setReportLogs(records)
+    } catch (err) {
+      console.warn('Erro ao carregar batidas para relatório mensal:', err)
+      setReportLogs([])
+    } finally {
+      setLoadingReport(false)
+    }
+  }, [selectedYear, selectedMonth])
+
+  useEffect(() => {
+    if (activeTab === 'relatorios') {
+      fetchReportLogs()
+    }
+  }, [activeTab, fetchReportLogs])
+
+  // Aggregate monthly stats by employee
+  const monthlyEmployeeStats = useMemo(() => {
+    // Parse configured expected start time to minutes
+    const [expH, expM] = expectedStartHour.split(':').map((v) => parseInt(v, 10) || 0)
+    const expectedMinutesLimit = expH * 60 + expM
+
+    // Group logs by employee
+    const logsByEmp = new Map<string, PontoLog[]>()
+    for (const log of reportLogs) {
+      const existing = logsByEmp.get(log.funcionario_id) || []
+      existing.push(log)
+      logsByEmp.set(log.funcionario_id, existing)
+    }
+
+    return funcionarios.map((func) => {
+      const empLogs = logsByEmp.get(func.id) || []
+
+      // Group by day for this employee
+      const daysMap = new Map<string, PontoLog[]>()
+      for (const log of empLogs) {
+        const dateKey = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+        if (dateKey) {
+          const list = daysMap.get(dateKey) || []
+          list.push(log)
+          daysMap.set(dateKey, list)
+        }
+      }
+
+      const daysWithClockIn = daysMap.size
+      let totalWorkedMinutesMonth = 0
+      let totalPauseMinutesMonth = 0
+      let atrasosCount = 0
+      const firstEntryMinutesList: number[] = []
+
+      daysMap.forEach((dayLogs) => {
+        const summary = calculateDailyWorkHours(dayLogs)
+        totalWorkedMinutesMonth += summary.totalWorkedMinutes
+        totalPauseMinutesMonth += summary.totalPauseMinutes
+
+        if (summary.firstEntry) {
+          const [h, m] = summary.firstEntry.split(':').map((v) => parseInt(v, 10) || 0)
+          const entryMinutes = h * 60 + m
+          firstEntryMinutesList.push(entryMinutes)
+          if (entryMinutes > expectedMinutesLimit) {
+            atrasosCount++
+          }
+        }
+      })
+
+      // Calculate average entry time
+      let avgEntry = '—'
+      if (firstEntryMinutesList.length > 0) {
+        const avgMin = Math.round(
+          firstEntryMinutesList.reduce((a, b) => a + b, 0) / firstEntryMinutesList.length,
+        )
+        const hh = String(Math.floor(avgMin / 60)).padStart(2, '0')
+        const mm = String(avgMin % 60).padStart(2, '0')
+        avgEntry = `${hh}:${mm}`
+      }
+
+      // Days without registration (against working days)
+      const diasSemRegistro = Math.max(0, totalWorkingDaysInMonth - daysWithClockIn)
+
+      return {
+        funcionario: func,
+        diasComBatida: daysWithClockIn,
+        totalWorkedMinutes: totalWorkedMinutesMonth,
+        totalWorkedFormatted: formatMinutes(totalWorkedMinutesMonth),
+        totalPauseMinutes: totalPauseMinutesMonth,
+        totalPauseFormatted: formatMinutes(totalPauseMinutesMonth),
+        avgEntry,
+        atrasosCount,
+        diasSemRegistro,
+        semRegistrosTotal: daysWithClockIn === 0,
+      }
+    })
+  }, [funcionarios, reportLogs, totalWorkingDaysInMonth, expectedStartHour])
+
+  // Filtered list by search
+  const filteredReportStats = useMemo(() => {
+    if (!reportSearch.trim()) return monthlyEmployeeStats
+    const q = reportSearch.toLowerCase().trim()
+    return monthlyEmployeeStats.filter(
+      (s) =>
+        s.funcionario.nome.toLowerCase().includes(q) ||
+        s.funcionario.matricula.toLowerCase().includes(q) ||
+        (s.funcionario.setor && s.funcionario.setor.toLowerCase().includes(q)),
+    )
+  }, [monthlyEmployeeStats, reportSearch])
+
+  // Summary header metrics
+  const monthlyHeaderSummary = useMemo(() => {
+    const totalAtivos = funcionarios.filter((f) => f.ativo).length
+    const totalWorkedMinutesAll = monthlyEmployeeStats.reduce(
+      (acc, s) => acc + s.totalWorkedMinutes,
+      0,
+    )
+    const semRegistroCount = monthlyEmployeeStats.filter((s) => s.diasComBatida === 0).length
+
+    return {
+      totalAtivos,
+      totalHorasTrabalhadas: formatMinutes(totalWorkedMinutesAll),
+      semRegistroCount,
+    }
+  }, [funcionarios, monthlyEmployeeStats])
+
+  // CSV Export for monthly report
+  const handleExportMonthlyCSV = () => {
+    const headers = [
+      'Funcionário',
+      'Matrícula',
+      'Setor',
+      'Cargo',
+      'Dias com Batida',
+      'Dias Úteis no Mês',
+      'Dias sem Registro',
+      'Horas Trabalhadas no Mês',
+      'Total de Pausas',
+      'Média Entrada',
+      `Atrasos (> ${expectedStartHour})`,
+      'Status Colaborador',
+    ]
+
+    const rows = filteredReportStats.map((s) => [
+      `"${s.funcionario.nome}"`,
+      `"${s.funcionario.matricula}"`,
+      `"${s.funcionario.setor || '—'}"`,
+      `"${s.funcionario.cargo || '—'}"`,
+      s.diasComBatida,
+      totalWorkingDaysInMonth,
+      s.diasSemRegistro,
+      `"${s.totalWorkedFormatted}"`,
+      `"${s.totalPauseFormatted}"`,
+      `"${s.avgEntry}"`,
+      s.atrasosCount,
+      s.funcionario.ativo ? '"Ativo"' : '"Inativo"',
+    ])
+
+    const csvContent = '\uFEFF' + [headers.join(';'), ...rows.map((r) => r.join(';'))].join('\r\n')
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.setAttribute('href', url)
+    link.setAttribute(
+      'download',
+      `relatorio-mensal-pontointel-${selectedYear}-${String(selectedMonth).padStart(2, '0')}.csv`,
+    )
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  }
+
+  // -------------------------------------------------------------
+  // TAB 2: GESTÃO DE USUÁRIOS
+  // -------------------------------------------------------------
+  const [usersList, setUsersList] = useState<SystemUser[]>([])
+  const [loadingUsers, setLoadingUsers] = useState(false)
+  const [userModalOpen, setUserModalOpen] = useState(false)
+  const [newUserName, setNewUserName] = useState('')
+  const [newUserEmail, setNewUserEmail] = useState('')
+  const [newUserPassword, setNewUserPassword] = useState('')
+  const [userActionMessage, setUserActionMessage] = useState<{
+    type: 'success' | 'error'
+    text: string
+  } | null>(null)
+
+  // Reset password modal state
+  const [resetModalOpen, setResetModalOpen] = useState(false)
+  const [selectedUserForReset, setSelectedUserForReset] = useState<SystemUser | null>(null)
+  const [newPasswordValue, setNewPasswordValue] = useState('')
+
+  const fetchUsers = useCallback(async () => {
+    setLoadingUsers(true)
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({ action: 'list' }),
+      })
+
+      if (res.ok) {
+        const data = await res.json()
+        setUsersList(data.items || [])
+      } else {
+        // Fallback: query users collection directly via client SDK if token permits
+        const fallback = await pb.collection('users').getFullList<SystemUser>({ sort: '-created' })
+        setUsersList(fallback)
+      }
+    } catch (err) {
+      console.warn('Erro ao carregar usuários:', err)
+      try {
+        const fallback = await pb.collection('users').getFullList<SystemUser>({ sort: '-created' })
+        setUsersList(fallback)
+      } catch {
+        setUsersList([])
+      }
+    } finally {
+      setLoadingUsers(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeTab === 'usuarios') {
+      fetchUsers()
+    }
+  }, [activeTab, fetchUsers])
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setUserActionMessage(null)
+    if (!newUserEmail || !newUserPassword) {
+      setUserActionMessage({ type: 'error', text: 'Preencha o e-mail e a senha.' })
+      return
+    }
+
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'create',
+          email: newUserEmail,
+          password: newUserPassword,
+          name: newUserName,
+          verified: true,
+        }),
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        setUserActionMessage({ type: 'error', text: data.message || 'Falha ao criar usuário.' })
+        return
+      }
+
+      setUserActionMessage({ type: 'success', text: 'Novo usuário criado com sucesso!' })
+      setNewUserEmail('')
+      setNewUserPassword('')
+      setNewUserName('')
+      setUserModalOpen(false)
+      fetchUsers()
+    } catch (err: any) {
+      setUserActionMessage({
+        type: 'error',
+        text: err.message || 'Erro inesperado ao criar usuário.',
+      })
+    }
+  }
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedUserForReset || !newPasswordValue) return
+
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'reset_password',
+          user_id: selectedUserForReset.id,
+          new_password: newPasswordValue,
+        }),
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        alert(data.message || 'Falha ao alterar senha.')
+        return
+      }
+
+      alert('Senha redefinida com sucesso!')
+      setResetModalOpen(false)
+      setSelectedUserForReset(null)
+      setNewPasswordValue('')
+    } catch (err: any) {
+      alert('Erro ao redefinir senha: ' + err.message)
+    }
+  }
+
+  const handleToggleUserVerified = async (u: SystemUser) => {
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'toggle_verified',
+          user_id: u.id,
+        }),
+      })
+      if (res.ok) {
+        fetchUsers()
+      }
+    } catch (err) {
+      console.warn('Erro ao alternar status do usuário:', err)
+    }
+  }
+
+  // -------------------------------------------------------------
+  // TAB 3: LANÇAMENTOS MANUAIS & CORREÇÃO DE PONTO
+  // -------------------------------------------------------------
+  const [manualLogs, setManualLogs] = useState<PontoLog[]>([])
+  const [loadingManual, setLoadingManual] = useState(false)
+  const [filterManualFuncionario, setFilterManualFuncionario] = useState<string>(
+    searchParams.get('funcionario') || 'Todos',
+  )
+  const [filterManualDate, setFilterManualDate] = useState<string>(
+    searchParams.get('data') || now.toISOString().slice(0, 10),
+  )
+
+  // Form state for creating / editing manual record
+  const [isFormOpen, setIsFormOpen] = useState(false)
+  const [editingLogId, setEditingLogId] = useState<string | null>(null)
+  const [formFuncionarioId, setFormFuncionarioId] = useState<string>(
+    searchParams.get('funcionario') || '',
+  )
+  const [formData, setFormData] = useState<string>(
+    searchParams.get('data') || now.toISOString().slice(0, 10),
+  )
+  const [formHora, setFormHora] = useState<string>('08:00')
+  const [formTipo, setFormTipo] = useState<PontoTipo>('entrada')
+  const [formJustificativa, setFormJustificativa] = useState<string>('')
+  const [formSubmitting, setFormSubmitting] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+
+  // Update initial form state if query params present
+  useEffect(() => {
+    const qFunc = searchParams.get('funcionario')
+    const qDate = searchParams.get('data')
+    if (qFunc) {
+      setFilterManualFuncionario(qFunc)
+      setFormFuncionarioId(qFunc)
+    }
+    if (qDate) {
+      setFilterManualDate(qDate)
+      setFormData(qDate)
+    }
+    if (qFunc || qDate) {
+      setIsFormOpen(true)
+    }
+  }, [searchParams])
+
+  const fetchManualLogs = useCallback(async () => {
+    setLoadingManual(true)
+    try {
+      const filterParts: string[] = []
+      if (filterManualDate) {
+        filterParts.push(`data_hora_servidor >= "${filterManualDate} 00:00:00"`)
+        filterParts.push(`data_hora_servidor <= "${filterManualDate} 23:59:59"`)
+      }
+      if (filterManualFuncionario && filterManualFuncionario !== 'Todos') {
+        filterParts.push(`funcionario_id = "${filterManualFuncionario}"`)
+      }
+
+      const query = filterParts.join(' && ')
+      const res = await pb.collection('ponto_logs').getList<PontoLog>(1, 50, {
+        filter: query,
+        sort: '-data_hora_servidor',
+        expand: 'funcionario_id',
+      })
+      setManualLogs(res.items)
+    } catch (err) {
+      console.warn('Erro ao carregar batidas para auditoria manual:', err)
+      setManualLogs([])
+    } finally {
+      setLoadingManual(false)
+    }
+  }, [filterManualDate, filterManualFuncionario])
+
+  useEffect(() => {
+    if (activeTab === 'lancamentos') {
+      fetchManualLogs()
+    }
+  }, [activeTab, fetchManualLogs])
+
+  const openNewManualModal = () => {
+    setEditingLogId(null)
+    setFormFuncionarioId(funcionarios[0]?.id || '')
+    setFormData(filterManualDate || now.toISOString().slice(0, 10))
+    setFormHora('08:00')
+    setFormTipo('entrada')
+    setFormJustificativa('')
+    setFormError(null)
+    setIsFormOpen(true)
+  }
+
+  const openEditManualModal = (log: PontoLog) => {
+    setEditingLogId(log.id)
+    setFormFuncionarioId(log.funcionario_id)
+    const dt = log.data_hora_servidor || ''
+    const parts = dt.split(' ')
+    setFormData(parts[0] || now.toISOString().slice(0, 10))
+    setFormHora(parts[1] ? parts[1].slice(0, 5) : '08:00')
+    setFormTipo(log.tipo || 'entrada')
+    setFormJustificativa(log.justificativa || '')
+    setFormError(null)
+    setIsFormOpen(true)
+  }
+
+  const handleSaveManualRecord = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setFormError(null)
+
+    if (!formFuncionarioId) {
+      setFormError('Selecione o funcionário.')
+      return
+    }
+    if (!formData || !formHora) {
+      setFormError('Informe a data e o horário.')
+      return
+    }
+    if (!formJustificativa.trim()) {
+      setFormError('A justificativa é obrigatória para lançamentos manuais e correções.')
+      return
+    }
+
+    setFormSubmitting(true)
+    const combinedDateTime = `${formData} ${formHora}:00`
+    const adminEmail = user?.email || user?.name || 'admin'
+
+    try {
+      if (editingLogId) {
+        // Edit existing record
+        await pb.collection('ponto_logs').update(editingLogId, {
+          funcionario_id: formFuncionarioId,
+          data_hora_servidor: combinedDateTime,
+          data_hora_cliente: combinedDateTime,
+          tipo: formTipo,
+          origem_registro: 'manual',
+          justificativa: formJustificativa.trim(),
+          registrado_por: adminEmail,
+        })
+      } else {
+        // Create brand new manual record
+        await pb.collection('ponto_logs').create({
+          funcionario_id: formFuncionarioId,
+          data_hora_servidor: combinedDateTime,
+          data_hora_cliente: combinedDateTime,
+          tipo_entrada: 'Manual',
+          tipo: formTipo,
+          dispositivo_origem: 'painel-admin-manual',
+          geolocalizacao: 'Lançamento Manual Admin',
+          sincronizado: true,
+          local_id: 'manual-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now(),
+          origem_registro: 'manual',
+          justificativa: formJustificativa.trim(),
+          registrado_por: adminEmail,
+        })
+      }
+
+      setIsFormOpen(false)
+      fetchManualLogs()
+    } catch (err: any) {
+      console.error('Erro ao salvar registro de ponto:', err)
+      setFormError(err.message || 'Falha ao salvar lançamento manual.')
+    } finally {
+      setFormSubmitting(false)
+    }
+  }
+
+  const handleDeleteManualRecord = async (logId: string) => {
+    const ok = window.confirm(
+      'Tem certeza que deseja excluir esta batida de ponto? Essa ação não pode ser desfeita.',
+    )
+    if (!ok) return
+
+    try {
+      await pb.collection('ponto_logs').delete(logId)
+      fetchManualLogs()
+    } catch (err: any) {
+      alert('Erro ao excluir batida: ' + (err.message || 'Verifique suas permissões.'))
+    }
+  }
+
+  return (
+    <div className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full space-y-6">
+      {/* HEADER SECTION */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
+            <ShieldAlert className="w-6 h-6 text-teal-600" />
+            <span>Área do Administrador</span>
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Gestão avançada, relatórios mensais, controle de operadores e ajustes manuais de ponto
+          </p>
+        </div>
+
+        {/* Tab switch pills */}
+        <div className="flex items-center bg-white p-1 rounded-2xl border border-slate-200 shadow-sm">
+          <button
+            onClick={() => handleTabChange('relatorios')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+              activeTab === 'relatorios'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4 text-teal-400" />
+            <span>Relatórios Mensais</span>
+          </button>
+          <button
+            onClick={() => handleTabChange('lancamentos')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+              activeTab === 'lancamentos'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Edit3 className="w-4 h-4 text-teal-400" />
+            <span>Lançamentos Manuais</span>
+          </button>
+          <button
+            onClick={() => handleTabChange('usuarios')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+              activeTab === 'usuarios'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Users2 className="w-4 h-4 text-teal-400" />
+            <span>Gestão de Usuários</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ======================================================== */}
+      {/* TAB 1: RELATÓRIOS MENSAIS */}
+      {/* ======================================================== */}
+      {activeTab === 'relatorios' && (
+        <div className="space-y-6">
+          {/* Top Metric Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white p-5 rounded-2xl border border-[#E2E8F0] shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  Funcionários Ativos
+                </span>
+                <div className="w-8 h-8 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center">
+                  <UserCheck className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-3xl font-black text-slate-900 mt-2 tabular-nums">
+                {monthlyHeaderSummary.totalAtivos}
+              </div>
+              <span className="text-[11px] text-slate-400">Total cadastrado na empresa</span>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-[#E2E8F0] shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  Horas Trabalhadas no Mês
+                </span>
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <Clock className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-3xl font-black text-emerald-600 mt-2 tabular-nums">
+                {monthlyHeaderSummary.totalHorasTrabalhadas}h
+              </div>
+              <span className="text-[11px] text-slate-400">Soma acumulada da equipe</span>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-[#E2E8F0] shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  Sem Registros no Mês
+                </span>
+                <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                  <UserX className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-3xl font-black text-rose-600 mt-2 tabular-nums">
+                {monthlyHeaderSummary.semRegistroCount}
+              </div>
+              <span className="text-[11px] text-slate-400">Nenhuma batida no período</span>
+            </div>
+          </div>
+
+          {/* Control Filter Toolbar */}
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm flex flex-wrap gap-4 items-center justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Month selector */}
+              <div className="flex items-center gap-2">
+                <CalendarDays className="w-4 h-4 text-slate-400" />
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(parseInt(e.target.value, 10))}
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                >
+                  {monthNames.map((name, idx) => (
+                    <option key={name} value={idx + 1}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                >
+                  {[now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1].map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Expected Start Hour config */}
+              <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
+                <Clock className="w-4 h-4 text-slate-400" />
+                <span className="text-xs text-slate-500 font-medium">Horário limite:</span>
+                <input
+                  type="time"
+                  value={expectedStartHour}
+                  onChange={(e) => setExpectedStartHour(e.target.value || '08:00')}
+                  className="px-2 py-1 text-xs bg-slate-50 border border-slate-300 rounded-xl font-mono focus:bg-white focus:outline-none"
+                  title="Horário a partir do qual a entrada é computada como atraso"
+                />
+              </div>
+
+              {/* Search by name/mat */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Buscar colaborador..."
+                  value={reportSearch}
+                  onChange={(e) => setReportSearch(e.target.value)}
+                  className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl w-48 focus:w-60 transition-all focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Actions: Export CSV & Refresh */}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={fetchReportLogs}
+                disabled={loadingReport}
+                className="p-2 text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100 transition-colors"
+                title="Recarregar dados"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingReport ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                onClick={handleExportMonthlyCSV}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 shadow-sm transition-transform active:scale-95"
+              >
+                <Download className="w-3.5 h-3.5 text-teal-400" />
+                <span>Exportar CSV do Mês</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Monthly Table */}
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+            <div className="p-4 bg-slate-50/60 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span className="font-semibold">
+                Relatório consolidado: {monthNames[selectedMonth - 1]} de {selectedYear} (
+                {totalWorkingDaysInMonth} dias úteis estimados)
+              </span>
+              <span>{filteredReportStats.length} colaboradores listados</span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
+                  <tr>
+                    <th className="py-3.5 px-4">Funcionário</th>
+                    <th className="py-3.5 px-4">Setor / Cargo</th>
+                    <th className="py-3.5 px-4 text-center">Dias com Ponto</th>
+                    <th className="py-3.5 px-4">Horas Trabalhadas</th>
+                    <th className="py-3.5 px-4">Total de Pausas</th>
+                    <th className="py-3.5 px-4">Média Entrada</th>
+                    <th className="py-3.5 px-4 text-center">Atrasos (&gt; {expectedStartHour})</th>
+                    <th className="py-3.5 px-4 text-center">Dias sem Registro</th>
+                    <th className="py-3.5 px-4 text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loadingReport ? (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-slate-400">
+                        Calculando relatórios mensais...
+                      </td>
+                    </tr>
+                  ) : filteredReportStats.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-slate-400">
+                        Nenhum colaborador encontrado para os filtros selecionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredReportStats.map((item) => (
+                      <tr key={item.funcionario.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-teal-50 border border-teal-200 text-teal-700 font-bold flex items-center justify-center flex-shrink-0 text-xs">
+                              {item.funcionario.nome.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <span className="font-bold text-slate-900 block">
+                                {item.funcionario.nome}
+                              </span>
+                              <span className="text-[11px] text-slate-400 font-mono">
+                                {item.funcionario.matricula}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-700">
+                          <div>{item.funcionario.setor || '—'}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {item.funcionario.cargo || '—'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-bold text-slate-800 tabular-nums">
+                          {item.diasComBatida} / {totalWorkingDaysInMonth}
+                        </td>
+                        <td className="py-3.5 px-4 font-black text-slate-900 tabular-nums">
+                          <span className="px-2 py-1 bg-emerald-50 text-emerald-800 rounded-lg border border-emerald-200">
+                            {item.totalWorkedFormatted}h
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-600 font-medium tabular-nums">
+                          {item.totalPauseFormatted}h
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-800 tabular-nums">
+                          {item.avgEntry}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          {item.atrasosCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                              {item.atrasosCount}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          {item.diasSemRegistro > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                              {item.diasSemRegistro} dias
+                            </span>
+                          ) : (
+                            <span className="text-emerald-600 font-semibold">Integral</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <button
+                            onClick={() => {
+                              setFilterManualFuncionario(item.funcionario.id)
+                              handleTabChange('lancamentos')
+                            }}
+                            className="text-xs font-semibold text-teal-600 hover:text-teal-800 hover:underline"
+                          >
+                            Ver Batidas
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* TAB 2: GESTÃO DE USUÁRIOS */}
+      {/* ======================================================== */}
+      {activeTab === 'usuarios' && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">Usuários do Sistema (Operadores)</h2>
+              <p className="text-xs text-slate-500">
+                Controle de contas com permissão de login no terminal e painel de administração
+              </p>
+            </div>
+
+            <button
+              onClick={() => {
+                setUserActionMessage(null)
+                setUserModalOpen(true)
+              }}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 shadow-sm transition-transform active:scale-95"
+            >
+              <Plus className="w-4 h-4 text-teal-400" />
+              <span>Criar Novo Usuário</span>
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3.5 px-4">Nome do Usuário</th>
+                  <th className="py-3.5 px-4">E-mail</th>
+                  <th className="py-3.5 px-4">Status de Verificação</th>
+                  <th className="py-3.5 px-4">Criado em</th>
+                  <th className="py-3.5 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loadingUsers ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-slate-400">
+                      Carregando usuários...
+                    </td>
+                  </tr>
+                ) : usersList.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-slate-400">
+                      Nenhum usuário cadastrado.
+                    </td>
+                  </tr>
+                ) : (
+                  usersList.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-8 h-8 rounded-full bg-slate-800 text-teal-400 font-bold flex items-center justify-center text-xs">
+                            {(u.name || u.email).charAt(0).toUpperCase()}
+                          </div>
+                          <span className="font-bold text-slate-900">{u.name || 'Sem nome'}</span>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px]">
+                        {u.email}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                            u.verified
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border border-amber-200'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              u.verified ? 'bg-emerald-500' : 'bg-amber-500'
+                            }`}
+                          />
+                          <span>{u.verified ? 'Ativo / Verificado' : 'Pendente'}</span>
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-500 text-[11px]">
+                        {u.created ? new Date(u.created).toLocaleDateString('pt-BR') : '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            onClick={() => handleToggleUserVerified(u)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                          >
+                            {u.verified ? 'Desativar' : 'Ativar'}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setSelectedUserForReset(u)
+                              setNewPasswordValue('')
+                              setResetModalOpen(true)
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>Redefinir Senha</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* TAB 3: LANÇAMENTOS MANUAIS & CORREÇÃO */}
+      {/* ======================================================== */}
+      {activeTab === 'lancamentos' && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                Lançamentos Manuais & Correção de Batidas
+              </h2>
+              <p className="text-xs text-slate-500">
+                Ajuste inconsistências, esqueceu de bater ponto, atestados e batidas retroativas com
+                registro auditável
+              </p>
+            </div>
+
+            <button
+              onClick={openNewManualModal}
+              className="px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center gap-2 shadow-sm transition-transform active:scale-95"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Novo Lançamento Manual</span>
+            </button>
+          </div>
+
+          {/* Filters for Manual logs */}
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm flex flex-wrap gap-4 items-center justify-between">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="w-4 h-4 text-slate-400" />
+                <input
+                  type="date"
+                  value={filterManualDate}
+                  onChange={(e) => setFilterManualDate(e.target.value)}
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Filter className="w-4 h-4 text-slate-400" />
+                <select
+                  value={filterManualFuncionario}
+                  onChange={(e) => setFilterManualFuncionario(e.target.value)}
+                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                >
+                  <option value="Todos">Todos os Colaboradores</option>
+                  {funcionarios.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.nome} ({f.matricula})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <button
+              onClick={fetchManualLogs}
+              className="p-2 text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100 transition-colors"
+              title="Atualizar batidas"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingManual ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          {/* Table of logs matching current manual filter */}
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3.5 px-4">Colaborador</th>
+                  <th className="py-3.5 px-4">Tipo</th>
+                  <th className="py-3.5 px-4">Data e Hora</th>
+                  <th className="py-3.5 px-4">Origem / Método</th>
+                  <th className="py-3.5 px-4">Justificativa</th>
+                  <th className="py-3.5 px-4">Registrado Por</th>
+                  <th className="py-3.5 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loadingManual ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-slate-400">
+                      Carregando batidas para correção...
+                    </td>
+                  </tr>
+                ) : manualLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-slate-400">
+                      Nenhuma batida encontrada nesta data/filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  manualLogs.map((log) => {
+                    const func = log.expand?.funcionario_id
+                    const tipoMeta = getTipoMeta(log.tipo)
+                    const dStr = log.data_hora_servidor
+                      ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
+                      : '—'
+
+                    return (
+                      <tr key={log.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold text-slate-900">{func?.nome || '—'}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {func?.matricula}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${tipoMeta.bg} ${tipoMeta.text} ${tipoMeta.border}`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${tipoMeta.dot}`} />
+                            <span>{tipoMeta.label}</span>
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-800 tabular-nums">
+                          {dStr}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              log.origem_registro === 'manual'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {log.origem_registro === 'manual'
+                              ? 'Manual'
+                              : `Auto (${log.tipo_entrada})`}
+                          </span>
+                        </td>
+                        <td
+                          className="py-3.5 px-4 text-slate-600 max-w-xs truncate"
+                          title={log.justificativa}
+                        >
+                          {log.justificativa ? (
+                            <span className="italic">{log.justificativa}</span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px]">
+                          {log.registrado_por ||
+                            (log.origem_registro === 'manual' ? 'Admin' : 'Totem')}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              onClick={() => openEditManualModal(log)}
+                              className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded-lg transition-colors"
+                              title="Editar batida"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteManualRecord(log.id)}
+                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                              title="Excluir batida"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: NOVO / EDITAR LANÇAMENTO MANUAL */}
+      {/* ======================================================== */}
+      {isFormOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl border border-slate-200 animate-slide-up-success">
+            <h3 className="text-lg font-bold text-slate-900 mb-1">
+              {editingLogId ? 'Corrigir Batida de Ponto' : 'Novo Lançamento Manual'}
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              {editingLogId
+                ? 'Atualize os dados e certifique-se de registrar a justificativa da alteração.'
+                : 'Insira a batida de ponto manual com justificativa para fins de auditoria.'}
+            </p>
+
+            {formError && (
+              <div className="mb-4 p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveManualRecord} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Colaborador *
+                </label>
+                <select
+                  value={formFuncionarioId}
+                  onChange={(e) => setFormFuncionarioId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40 font-medium"
+                  required
+                >
+                  <option value="">Selecione o colaborador...</option>
+                  {funcionarios.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.nome} ({f.matricula}) {f.setor ? `— ${f.setor}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Data *</label>
+                  <input
+                    type="date"
+                    value={formData}
+                    onChange={(e) => setFormData(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Horário (HH:MM) *
+                  </label>
+                  <input
+                    type="time"
+                    value={formHora}
+                    onChange={(e) => setFormHora(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none font-mono"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Tipo de Batida *
+                </label>
+                <select
+                  value={formTipo}
+                  onChange={(e) => setFormTipo(e.target.value as PontoTipo)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none font-medium"
+                >
+                  <option value="entrada">Entrada</option>
+                  <option value="pausa_inicio">Início de Pausa</option>
+                  <option value="pausa_fim">Retorno de Pausa (Fim)</option>
+                  <option value="saida">Saída</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Justificativa Obrigatória *
+                </label>
+                <textarea
+                  rows={3}
+                  value={formJustificativa}
+                  onChange={(e) => setFormJustificativa(e.target.value)}
+                  placeholder="Ex: Esqueceu de bater ponto ao retornar do almoço; Atestado médico; Correção de biometria"
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                  required
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFormOpen(false)}
+                  disabled={formSubmitting}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={formSubmitting}
+                  className="px-4 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+                >
+                  {formSubmitting
+                    ? 'Salvando...'
+                    : editingLogId
+                      ? 'Salvar Alterações'
+                      : 'Confirmar Lançamento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: CRIAR NOVO USUÁRIO */}
+      {/* ======================================================== */}
+      {userModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 w-full max-w-md shadow-2xl border border-slate-200">
+            <h3 className="text-lg font-bold text-slate-900 mb-1">Criar Novo Usuário Operador</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Permite autenticar no painel de administração e terminais de ponto.
+            </p>
+
+            {userActionMessage && (
+              <div
+                className={`mb-4 p-3 text-xs rounded-xl border flex items-center gap-2 ${
+                  userActionMessage.type === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
+              >
+                {userActionMessage.type === 'error' ? (
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                )}
+                <span>{userActionMessage.text}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleCreateUser} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nome Completo
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Carlos Santos"
+                  value={newUserName}
+                  onChange={(e) => setNewUserName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">E-mail *</label>
+                <input
+                  type="email"
+                  placeholder="nome@empresa.com.br"
+                  value={newUserEmail}
+                  onChange={(e) => setNewUserEmail(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Senha Provisória (mínimo 8 caracteres) *
+                </label>
+                <input
+                  type="password"
+                  placeholder="••••••••"
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                  minLength={8}
+                  required
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUserModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-sm"
+                >
+                  Criar Usuário
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* MODAL: REDEFINIR SENHA */}
+      {/* ======================================================== */}
+      {resetModalOpen && selectedUserForReset && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl p-6 w-full max-w-sm shadow-2xl border border-slate-200">
+            <h3 className="text-lg font-bold text-slate-900 mb-1">Redefinir Senha</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Colaborador: <strong className="text-slate-800">{selectedUserForReset.email}</strong>
+            </p>
+
+            <form onSubmit={handleResetPassword} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Nova Senha (mín. 8 caracteres) *
+                </label>
+                <input
+                  type="password"
+                  value={newPasswordValue}
+                  onChange={(e) => setNewPasswordValue(e.target.value)}
+                  placeholder="Nova senha segura"
+                  minLength={8}
+                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                  required
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-sm"
+                >
+                  Confirmar Redefinição
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

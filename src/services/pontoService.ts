@@ -56,11 +56,22 @@ export async function registrarPontoDirect(payload: {
   funcionario_id: string
   funcionario_nome: string
   matricula: string
-  tipo_entrada: 'Facial' | 'QR'
+  tipo_entrada: 'Facial' | 'QR' | 'Manual'
   data_hora_cliente?: string
+  tipo?: 'entrada' | 'saida' | 'pausa_inicio' | 'pausa_fim'
+  origem_registro?: 'auto' | 'manual'
+  justificativa?: string
+  registrado_por?: string
   local_id?: string
   geolocalizacao?: string
-}): Promise<{ ok: boolean; record?: PontoLog; offline?: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean
+  record?: PontoLog
+  tipo?: 'entrada' | 'saida' | 'pausa_inicio' | 'pausa_fim'
+  offline?: boolean
+  error?: string
+  duplicate?: boolean
+}> {
   const localId =
     payload.local_id || 'loc-' + Math.random().toString(36).substring(2, 12) + '-' + Date.now()
   const dispositivoOrigem = getDeviceOrigin()
@@ -79,6 +90,10 @@ export async function registrarPontoDirect(payload: {
         body: JSON.stringify({
           funcionario_id: payload.funcionario_id,
           tipo_entrada: payload.tipo_entrada,
+          tipo: payload.tipo,
+          origem_registro: payload.origem_registro || 'auto',
+          justificativa: payload.justificativa,
+          registrado_por: payload.registrado_por,
           dispositivo_origem: dispositivoOrigem,
           geolocalizacao: payload.geolocalizacao || '',
           data_hora_cliente: clientTime,
@@ -86,9 +101,18 @@ export async function registrarPontoDirect(payload: {
         }),
       })
 
+      if (response.status === 409) {
+        const dupJson = await response.json().catch(() => ({}))
+        return {
+          ok: false,
+          duplicate: true,
+          error: dupJson.message || 'Batida já registrada há pouco. Aguarde 2 minutos.',
+        }
+      }
+
       if (response.ok) {
         const data = await response.json()
-        return { ok: true, record: data.record }
+        return { ok: true, record: data.record, tipo: data.tipo || data.record?.tipo }
       }
 
       // If response is a 4xx logic error (inativo, etc.), return error without offline queueing
@@ -111,6 +135,10 @@ export async function registrarPontoDirect(payload: {
     tipo_entrada: payload.tipo_entrada,
     dispositivo_origem: dispositivoOrigem,
     geolocalizacao: payload.geolocalizacao || '',
+    tipo: payload.tipo || 'entrada',
+    origem_registro: payload.origem_registro || 'auto',
+    justificativa: payload.justificativa,
+    registrado_por: payload.registrado_por,
     retryCount: 0,
     created_at: Date.now(),
   }
@@ -138,6 +166,10 @@ export async function drainOfflineQueue(onProgress?: (remaining: number) => void
         body: JSON.stringify({
           funcionario_id: item.funcionario_id,
           tipo_entrada: item.tipo_entrada,
+          tipo: item.tipo,
+          origem_registro: item.origem_registro,
+          justificativa: item.justificativa,
+          registrado_por: item.registrado_por,
           dispositivo_origem: item.dispositivo_origem,
           geolocalizacao: item.geolocalizacao || '',
           data_hora_cliente: item.data_hora_cliente,

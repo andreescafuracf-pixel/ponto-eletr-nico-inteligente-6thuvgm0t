@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-09-29T15:03:15.193Z",
+  "generatedAt": "2026-09-29T17:19:42.467Z",
   "collections": [
     {
       "name": "users",
@@ -179,7 +179,7 @@
           "type": "select",
           "required": true,
           "system": false,
-          "selectValues": ["Facial", "QR"]
+          "selectValues": ["Facial", "QR", "Manual"]
         },
         {
           "name": "dispositivo_origem",
@@ -218,6 +218,32 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "tipo",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": ["entrada", "saida", "pausa_inicio", "pausa_fim"]
+        },
+        {
+          "name": "origem_registro",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": ["auto", "manual"]
+        },
+        {
+          "name": "justificativa",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "registrado_por",
+          "type": "text",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [

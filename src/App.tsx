@@ -18,6 +18,7 @@ import ConfirmEmailChange from '@/pages/ConfirmEmailChange'
 import Funcionarios from '@/pages/Funcionarios'
 import CadastrarFuncionario from '@/pages/CadastrarFuncionario'
 import Historico from '@/pages/Historico'
+import Admin from '@/pages/Admin'
 import NotFound from '@/pages/NotFound'
 
 const App = () => (
@@ -42,6 +43,7 @@ const App = () => (
               <Route path="/funcionarios" element={<Funcionarios />} />
               <Route path="/funcionarios/cadastrar" element={<CadastrarFuncionario />} />
               <Route path="/historico" element={<Historico />} />
+              <Route path="/admin" element={<Admin />} />
             </Route>
           </Route>
 
