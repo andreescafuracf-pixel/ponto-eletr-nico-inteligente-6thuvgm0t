@@ -1,0 +1,231 @@
+{
+  "generatedAt": "2026-09-29T14:04:23.954Z",
+  "collections": [
+    {
+      "name": "users",
+      "type": "auth",
+      "apiRules": {
+        "list": "id = @request.auth.id",
+        "view": "id = @request.auth.id",
+        "create": "",
+        "update": "id = @request.auth.id",
+        "delete": "id = @request.auth.id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "avatar",
+          "type": "file",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX `idx_tokenKey__pb_users_auth_` ON `users` (`tokenKey`)",
+        "CREATE UNIQUE INDEX `idx_email__pb_users_auth_` ON `users` (`email`) WHERE `email` != ''"
+      ]
+    },
+    {
+      "name": "funcionarios",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.id != ''",
+        "update": "@request.auth.id != ''",
+        "delete": "@request.auth.id != ''"
+      },
+      "fields": [
+        {
+          "name": "nome",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "matricula",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "cargo",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "setor",
+          "type": "select",
+          "required": false,
+          "system": false,
+          "selectValues": [
+            "Administração",
+            "Recursos Humanos",
+            "TI",
+            "Operações",
+            "Vendas",
+            "Logística",
+            "Outros"
+          ]
+        },
+        {
+          "name": "email_corporativo",
+          "type": "email",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "telefone",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "foto_referencia",
+          "type": "file",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "embedding",
+          "type": "json",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "qr_code",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "ativo",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX idx_funcionarios_matricula ON funcionarios (matricula)",
+        "CREATE UNIQUE INDEX idx_funcionarios_qr_code ON funcionarios (qr_code)"
+      ]
+    },
+    {
+      "name": "ponto_logs",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.id != ''",
+        "update": "@request.auth.id != ''",
+        "delete": "@request.auth.id != ''"
+      },
+      "fields": [
+        {
+          "name": "funcionario_id",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "funcionarios"
+        },
+        {
+          "name": "data_hora_servidor",
+          "type": "date",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "data_hora_cliente",
+          "type": "date",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "tipo_entrada",
+          "type": "select",
+          "required": true,
+          "system": false,
+          "selectValues": ["Facial", "QR"]
+        },
+        {
+          "name": "dispositivo_origem",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "geolocalizacao",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "sincronizado",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "local_id",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE INDEX idx_ponto_logs_funcionario ON ponto_logs (funcionario_id)",
+        "CREATE INDEX idx_ponto_logs_data_hora ON ponto_logs (data_hora_servidor)",
+        "CREATE INDEX idx_ponto_logs_tipo ON ponto_logs (tipo_entrada)",
+        "CREATE UNIQUE INDEX idx_ponto_logs_local_id ON ponto_logs (local_id) WHERE local_id IS NOT NULL AND local_id != ''"
+      ]
+    }
+  ]
+}
