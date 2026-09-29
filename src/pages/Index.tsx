@@ -38,6 +38,10 @@ import {
   LogOut,
   Coffee,
   PlayCircle,
+  ScanLine,
+  StopCircle,
+  Timer,
+  ShieldAlert,
 } from 'lucide-react'
 
 export default function Index() {
@@ -45,6 +49,23 @@ export default function Index() {
 
   // Mode: 'face' or 'qr'
   const [mode, setMode] = useState<'face' | 'qr'>('face')
+
+  // Operator-controlled scanning session:
+  // When false: kiosk is idle ("Aguardando Operador / Colaborador").
+  // Camera shows preview, but scanning is blocked and no points are registered.
+  const [isScanningActive, setIsScanningActive] = useState(false)
+  const [sessionSecondsLeft, setSessionSecondsLeft] = useState(0)
+  const scanSessionTimerRef = useRef<any>(null)
+  const scanCountdownTimerRef = useRef<any>(null)
+  const isScanningActiveRef = useRef(false)
+
+  // Keep ref in sync for high-frequency scan loops
+  useEffect(() => {
+    isScanningActiveRef.current = isScanningActive
+  }, [isScanningActive])
+
+  // Timeout feedback state
+  const [timeoutNotice, setTimeoutNotice] = useState(false)
 
   // Employees cache
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
@@ -57,7 +78,6 @@ export default function Index() {
   const [cameraError, setCameraError] = useState('')
 
   // State machine for liveness & matching
-  // 'idle' -> 'face_detected' -> 'blink_challenge' -> 'processing' -> 'matched' / 'failed'
   const [instruction, setInstruction] = useState<'position' | 'blink' | 'processing'>('position')
   const [faceCentered, setFaceCentered] = useState(false)
   const [qrDetected, setQrDetected] = useState(false)
@@ -194,7 +214,7 @@ export default function Index() {
     }
   }, [])
 
-  // Stop camera on unmount or tab hide
+  // Stop camera and clear timers on unmount or tab hide
   useEffect(() => {
     startCamera()
     return () => {
@@ -203,8 +223,76 @@ export default function Index() {
         stream.getTracks().forEach((t) => t.stop())
         videoRef.current.srcObject = null
       }
+      if (scanSessionTimerRef.current) clearTimeout(scanSessionTimerRef.current)
+      if (scanCountdownTimerRef.current) clearInterval(scanCountdownTimerRef.current)
     }
   }, [startCamera])
+
+  // Reset/cancel scan session back to idle
+  const stopScanSession = useCallback((reason: 'timeout' | 'manual' | 'success' = 'manual') => {
+    if (scanSessionTimerRef.current) {
+      clearTimeout(scanSessionTimerRef.current)
+      scanSessionTimerRef.current = null
+    }
+    if (scanCountdownTimerRef.current) {
+      clearInterval(scanCountdownTimerRef.current)
+      scanCountdownTimerRef.current = null
+    }
+
+    setIsScanningActive(false)
+    isScanningActiveRef.current = false
+    setSessionSecondsLeft(0)
+    setInstruction('position')
+    setFaceCentered(false)
+    setQrDetected(false)
+    blinkHistoryRef.current = []
+
+    if (reason === 'timeout') {
+      playErrorTone()
+      setTimeoutNotice(true)
+    }
+  }, [])
+
+  // Start a controlled reading window (20 seconds)
+  const startScanSession = useCallback(() => {
+    if (processingLockRef.current) return
+    if (!cameraActive) {
+      startCamera()
+    }
+
+    // Reset previous notices / errors
+    setTimeoutNotice(false)
+    setErrorMessage(null)
+    setSuccessInfo(null)
+    setInstruction('position')
+    setFaceCentered(false)
+    setQrDetected(false)
+    blinkHistoryRef.current = []
+
+    if (scanSessionTimerRef.current) clearTimeout(scanSessionTimerRef.current)
+    if (scanCountdownTimerRef.current) clearInterval(scanCountdownTimerRef.current)
+
+    const TOTAL_SECONDS = 20
+    setIsScanningActive(true)
+    isScanningActiveRef.current = true
+    setSessionSecondsLeft(TOTAL_SECONDS)
+
+    // Interval to tick down remaining seconds
+    scanCountdownTimerRef.current = setInterval(() => {
+      setSessionSecondsLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(scanCountdownTimerRef.current)
+          return 0
+        }
+        return prev - 1
+      })
+    }, 1000)
+
+    // Hard timeout after 20s
+    scanSessionTimerRef.current = setTimeout(() => {
+      stopScanSession('timeout')
+    }, TOTAL_SECONDS * 1000)
+  }, [cameraActive, startCamera, stopScanSession])
 
   // Handle successful registration flow
   const handlePontoSuccess = useCallback(
@@ -239,6 +327,8 @@ export default function Index() {
       if (result.duplicate) {
         playErrorTone()
         setErrorMessage('Batida já registrada há pouco. Aguarde 2 minutos.')
+        // End active scan window and return to waiting button
+        stopScanSession('manual')
         setTimeout(() => {
           setErrorMessage(null)
           setInstruction('position')
@@ -246,13 +336,15 @@ export default function Index() {
           setQrDetected(false)
           blinkHistoryRef.current = []
           processingLockRef.current = false
-        }, 2800)
+        }, 3200)
         return
       }
 
       if (!result.ok) {
         playErrorTone()
         setErrorMessage(result.error || 'Erro ao registrar ponto')
+        // End active scan window and return to waiting button
+        stopScanSession('manual')
         setTimeout(() => {
           setErrorMessage(null)
           setInstruction('position')
@@ -260,12 +352,15 @@ export default function Index() {
           setQrDetected(false)
           blinkHistoryRef.current = []
           processingLockRef.current = false
-        }, 2800)
+        }, 3200)
         return
       }
 
       playSuccessChime()
       const finalTipo: PontoTipo = result.tipo || result.record?.tipo || inferredOfflineTipo
+
+      // Turn off reading session immediately so no subsequent pass-by will scan
+      stopScanSession('success')
 
       setSuccessInfo({
         nome: func.nome,
@@ -280,7 +375,7 @@ export default function Index() {
       refreshPendingCount()
       loadInitialData()
 
-      // Keep overlay for 3.4 seconds then resume scanning
+      // Keep success overlay for 3.5 seconds then return to idle "Iniciar Leitura"
       setTimeout(() => {
         setSuccessInfo(null)
         setInstruction('position')
@@ -288,26 +383,31 @@ export default function Index() {
         setQrDetected(false)
         blinkHistoryRef.current = []
         processingLockRef.current = false
-      }, 3400)
+      }, 3500)
     },
-    [loadInitialData, refreshPendingCount, recentLogs],
+    [loadInitialData, refreshPendingCount, recentLogs, stopScanSession],
   )
 
   // Handle identification failure
-  const handlePontoFailure = useCallback((msg: string) => {
-    processingLockRef.current = true
-    playErrorTone()
-    setErrorMessage(msg)
+  const handlePontoFailure = useCallback(
+    (msg: string) => {
+      processingLockRef.current = true
+      playErrorTone()
+      setErrorMessage(msg)
+      // Close scan window so unauthorized face/qr doesn't loop forever
+      stopScanSession('manual')
 
-    setTimeout(() => {
-      setErrorMessage(null)
-      setInstruction('position')
-      setFaceCentered(false)
-      setQrDetected(false)
-      blinkHistoryRef.current = []
-      processingLockRef.current = false
-    }, 2800)
-  }, [])
+      setTimeout(() => {
+        setErrorMessage(null)
+        setInstruction('position')
+        setFaceCentered(false)
+        setQrDetected(false)
+        blinkHistoryRef.current = []
+        processingLockRef.current = false
+      }, 3200)
+    },
+    [stopScanSession],
+  )
   // Recognition loop for Face Mode
   useEffect(() => {
     if (mode !== 'face' || !cameraActive) return
@@ -316,7 +416,14 @@ export default function Index() {
 
     const runFaceLoop = async () => {
       if (!isRunning) return
-      if (processingLockRef.current || !videoRef.current || videoRef.current.readyState < 2) {
+
+      // Controlled kiosk: only scan and register when operator/collaborator pressed "Iniciar Leitura"
+      if (
+        !isScanningActiveRef.current ||
+        processingLockRef.current ||
+        !videoRef.current ||
+        videoRef.current.readyState < 2
+      ) {
         requestAnimationFrame(runFaceLoop)
         return
       }
@@ -433,8 +540,10 @@ export default function Index() {
 
     // We can use an off-screen canvas to extract video frame and decode via html5-qrcode
     const scanInterval = setInterval(async () => {
+      // Controlled kiosk: only scan when operator started a session
       if (
         !isRunning ||
+        !isScanningActiveRef.current ||
         processingLockRef.current ||
         !videoRef.current ||
         videoRef.current.readyState < 2
@@ -624,79 +733,199 @@ export default function Index() {
             </div>
           )}
 
-          {/* OVERLAYS: Mode Face vs Mode QR */}
-          {cameraActive && mode === 'face' && (
-            <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-              {/* Oval Face Guide */}
-              <div
-                className={`w-[240px] h-[310px] md:w-[280px] md:h-[360px] rounded-[50%] border-4 transition-all duration-300 ${
-                  faceCentered
-                    ? 'border-emerald-400 shadow-[0_0_25px_rgba(52,211,153,0.5)] animate-pulse-guide'
-                    : 'border-white/70 shadow-[0_0_15px_rgba(255,255,255,0.2)]'
-                }`}
-              />
-
-              {/* Liveness instruction strip */}
-              <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold tracking-wide flex items-center gap-2 shadow-xl">
-                {instruction === 'position' && (
-                  <>
-                    <span className="w-2.5 h-2.5 rounded-full bg-teal-400 animate-ping" />
-                    <span>Posicione o rosto no centro da tela</span>
-                  </>
-                )}
-                {instruction === 'blink' && (
-                  <>
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
-                    <span className="text-amber-300 font-bold">Pisque os olhos, por favor</span>
-                  </>
-                )}
-                {instruction === 'processing' && (
-                  <>
-                    <Loader2 className="w-4 h-4 text-teal-400 animate-spin" />
-                    <span className="text-teal-300">Processando identificação biométrica...</span>
-                  </>
-                )}
+          {/* Active session top banner: countdown timer + cancel button */}
+          {cameraActive && isScanningActive && !successInfo && !errorMessage && !timeoutNotice && (
+            <div className="absolute top-4 left-4 z-20 flex items-center gap-3">
+              <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-teal-500/90 text-white text-xs font-bold backdrop-blur-md shadow-lg border border-teal-300/40 animate-pulse">
+                <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                <span>Leitura Ativa</span>
+                <span className="tabular-nums font-mono bg-teal-700/60 px-2 py-0.5 rounded-full text-[11px]">
+                  {sessionSecondsLeft}s
+                </span>
               </div>
+              <button
+                type="button"
+                onClick={() => stopScanSession('manual')}
+                className="px-3 py-1.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-semibold backdrop-blur-md border border-slate-700 shadow-md transition-all flex items-center gap-1.5"
+                title="Cancelar leitura"
+              >
+                <StopCircle className="w-3.5 h-3.5 text-rose-400" />
+                <span>Cancelar</span>
+              </button>
             </div>
           )}
 
-          {cameraActive && mode === 'qr' && (
-            <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-              {/* QR Scanning Bracket */}
-              <div
-                className={`relative w-[240px] h-[240px] md:w-[280px] md:h-[280px] rounded-2xl transition-all duration-300 ${
-                  qrDetected ? 'border-4 border-emerald-400' : 'border border-white/20'
-                }`}
-              >
-                {/* 4 Corners brackets */}
+          {/* OVERLAYS: When Session is ACTIVE */}
+          {cameraActive &&
+            isScanningActive &&
+            mode === 'face' &&
+            !successInfo &&
+            !errorMessage &&
+            !timeoutNotice && (
+              <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
+                {/* Oval Face Guide */}
                 <div
-                  className={`absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 rounded-tl-xl ${
-                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                  className={`w-[240px] h-[310px] md:w-[280px] md:h-[360px] rounded-[50%] border-4 transition-all duration-300 ${
+                    faceCentered
+                      ? 'border-emerald-400 shadow-[0_0_25px_rgba(52,211,153,0.5)] animate-pulse-guide'
+                      : 'border-teal-400 shadow-[0_0_20px_rgba(20,184,166,0.35)]'
                   }`}
                 />
+
+                {/* Liveness instruction strip */}
+                <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold tracking-wide flex items-center gap-2 shadow-xl">
+                  {instruction === 'position' && (
+                    <>
+                      <span className="w-2.5 h-2.5 rounded-full bg-teal-400 animate-ping" />
+                      <span>Posicione o rosto no centro da tela</span>
+                    </>
+                  )}
+                  {instruction === 'blink' && (
+                    <>
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
+                      <span className="text-amber-300 font-bold">Pisque os olhos, por favor</span>
+                    </>
+                  )}
+                  {instruction === 'processing' && (
+                    <>
+                      <Loader2 className="w-4 h-4 text-teal-400 animate-spin" />
+                      <span className="text-teal-300">Processando identificação biométrica...</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {cameraActive &&
+            isScanningActive &&
+            mode === 'qr' &&
+            !successInfo &&
+            !errorMessage &&
+            !timeoutNotice && (
+              <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
+                {/* QR Scanning Bracket */}
                 <div
-                  className={`absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 rounded-tr-xl ${
-                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                  className={`relative w-[240px] h-[240px] md:w-[280px] md:h-[280px] rounded-2xl transition-all duration-300 ${
+                    qrDetected
+                      ? 'border-4 border-emerald-400'
+                      : 'border border-teal-400/40 shadow-[0_0_25px_rgba(20,184,166,0.25)]'
                   }`}
-                />
-                <div
-                  className={`absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 rounded-bl-xl ${
-                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
-                  }`}
-                />
-                <div
-                  className={`absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 rounded-br-xl ${
-                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
-                  }`}
-                />
-                {/* Animated scan line */}
-                <div className="absolute inset-x-2 h-0.5 bg-teal-400/80 shadow-[0_0_10px_#14B8A6] animate-bounce top-1/2" />
+                >
+                  {/* 4 Corners brackets */}
+                  <div
+                    className={`absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 rounded-tl-xl ${
+                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                    }`}
+                  />
+                  <div
+                    className={`absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 rounded-tr-xl ${
+                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                    }`}
+                  />
+                  <div
+                    className={`absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 rounded-bl-xl ${
+                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                    }`}
+                  />
+                  <div
+                    className={`absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 rounded-br-xl ${
+                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                    }`}
+                  />
+                  {/* Animated scan line */}
+                  <div className="absolute inset-x-2 h-0.5 bg-teal-400/90 shadow-[0_0_12px_#14B8A6] animate-bounce top-1/2" />
+                </div>
+
+                {/* QR Instructions */}
+                <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold flex items-center gap-2 shadow-xl">
+                  <QrCode className="w-4 h-4 text-teal-400" />
+                  <span>Aponte o QR Code ou Crachá para a câmera</span>
+                </div>
+              </div>
+            )}
+
+          {/* IDLE STATE: KIOSK WAITING FOR OPERATOR / COLLABORATOR BUTTON */}
+          {cameraActive && !isScanningActive && !successInfo && !errorMessage && !timeoutNotice && (
+            <div className="absolute inset-0 z-20 bg-slate-950/50 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 text-center select-none">
+              {/* Soft decorative ring */}
+              <div className="relative mb-6">
+                <div className="w-32 h-32 md:w-40 md:h-40 rounded-full border border-teal-500/20 bg-teal-950/30 flex items-center justify-center animate-pulse">
+                  <div className="w-24 h-24 md:w-28 md:h-28 rounded-full border border-teal-400/40 bg-slate-900/80 flex items-center justify-center shadow-2xl">
+                    {mode === 'face' ? (
+                      <Camera className="w-10 h-10 md:w-12 md:h-12 text-teal-400" />
+                    ) : (
+                      <QrCode className="w-10 h-10 md:w-12 md:h-12 text-teal-400" />
+                    )}
+                  </div>
+                </div>
               </div>
 
-              {/* QR Instructions */}
-              <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold flex items-center gap-2 shadow-xl">
-                <QrCode className="w-4 h-4 text-teal-400" />
-                <span>Aponte o QR Code ou Crachá para a câmera</span>
+              <div className="max-w-md space-y-2 mb-6">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/80 border border-slate-700 text-slate-300 text-xs font-semibold backdrop-blur-md">
+                  <span className="w-2 h-2 rounded-full bg-teal-400" />
+                  <span>Totem em Espera • Toque para Registrar</span>
+                </div>
+                <h2 className="text-xl md:text-2xl font-bold text-white tracking-tight">
+                  Pronto para a sua batida de ponto
+                </h2>
+                <p className="text-xs md:text-sm text-slate-300 max-w-sm mx-auto leading-relaxed">
+                  Para evitar registros acidentais de pessoas passando em frente ao totem, toque no
+                  botão abaixo antes de aproximar seu rosto ou crachá.
+                </p>
+              </div>
+
+              {/* GIANT OPERATOR BUTTON */}
+              <button
+                type="button"
+                onClick={startScanSession}
+                className="group relative px-8 py-5 md:px-10 md:py-6 rounded-2xl bg-gradient-to-r from-teal-500 via-teal-600 to-emerald-600 text-white font-extrabold text-lg md:text-xl shadow-[0_10px_35px_rgba(13,148,136,0.45)] hover:shadow-[0_15px_45px_rgba(13,148,136,0.65)] hover:scale-105 active:scale-95 transition-all duration-200 border-2 border-teal-300/40 flex items-center gap-3 cursor-pointer"
+              >
+                <span className="absolute -inset-1 rounded-2xl bg-gradient-to-r from-teal-400 to-emerald-400 opacity-40 blur-lg group-hover:opacity-75 transition-opacity pointer-events-none" />
+                <span className="relative flex items-center gap-3">
+                  <ScanLine className="w-7 h-7 md:w-8 md:h-8 text-white animate-pulse" />
+                  <span>INICIAR LEITURA DE PONTO</span>
+                </span>
+              </button>
+
+              <p className="mt-4 text-[11px] text-slate-400">
+                Modo selecionado:{' '}
+                <span className="text-teal-300 font-semibold">
+                  {mode === 'face' ? 'Reconhecimento Facial' : 'Crachá QR Code'}
+                </span>
+                {' • '}Janela de 20 segundos
+              </p>
+            </div>
+          )}
+
+          {/* TIMEOUT NOTICE OVERLAY CARD */}
+          {timeoutNotice && (
+            <div className="absolute inset-0 z-30 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="w-full max-w-sm bg-slate-900 border-2 border-amber-500/80 rounded-2xl p-6 text-center shadow-2xl text-white animate-slide-up-success">
+                <div className="w-14 h-14 rounded-full bg-amber-500/20 border border-amber-500 text-amber-400 flex items-center justify-center mx-auto mb-3 shadow-lg">
+                  <Timer className="w-8 h-8" />
+                </div>
+                <div className="text-white font-bold text-lg">Tempo esgotado</div>
+                <p className="text-xs text-slate-300 mt-2 leading-relaxed">
+                  Nenhuma identificação foi confirmada durante a janela de leitura. Nenhuma batida
+                  foi registrada.
+                </p>
+                <div className="mt-5 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={startScanSession}
+                    className="w-full py-3 px-4 bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 shadow-lg btn-hover-scale"
+                  >
+                    <ScanLine className="w-4 h-4" />
+                    <span>Tentar Novamente</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimeoutNotice(false)}
+                    className="w-full py-2 px-3 text-slate-400 hover:text-white text-xs font-semibold"
+                  >
+                    Fechar
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -789,12 +1018,23 @@ export default function Index() {
         {/* Quick QR Simulator bar on bottom of capture area (convenience for testing badges without physical print) */}
         {mode === 'qr' && funcionarios.length > 0 && (
           <div className="absolute bottom-3 inset-x-3 z-20 bg-slate-900/90 backdrop-blur-md rounded-xl p-2.5 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-slate-300 font-medium">Testar leitura rápida de crachá:</span>
+            <span className="text-slate-300 font-medium flex items-center gap-1.5">
+              <QrCode className="w-3.5 h-3.5 text-teal-400" />
+              <span>Teste rápido de crachá:</span>
+            </span>
             <div className="flex flex-wrap gap-1.5">
               {funcionarios.slice(0, 3).map((f) => (
                 <button
                   key={f.id}
-                  onClick={() => simulateSampleQr(f.qr_code)}
+                  type="button"
+                  onClick={() => {
+                    // Automatically activate reading session if idle and trigger test
+                    if (!isScanningActiveRef.current) {
+                      setIsScanningActive(true)
+                      isScanningActiveRef.current = true
+                    }
+                    simulateSampleQr(f.qr_code)
+                  }}
                   className="px-2.5 py-1 bg-slate-800 hover:bg-teal-600 text-slate-200 hover:text-white rounded-md text-[11px] font-medium transition-colors border border-slate-700"
                 >
                   {f.nome.split(' ')[0]} ({f.matricula})
@@ -810,9 +1050,17 @@ export default function Index() {
         {/* Large Clock & Date */}
         <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-6 shadow-md relative overflow-hidden">
           <div className="absolute -right-4 -bottom-4 w-24 h-24 bg-teal-500/10 rounded-full blur-xl pointer-events-none" />
-          <div className="flex items-center gap-2 text-teal-400 text-xs font-semibold uppercase tracking-wider mb-1">
-            <Clock className="w-3.5 h-3.5" />
-            <span>Horário de Brasília</span>
+          <div className="flex items-center justify-between mb-1">
+            <div className="flex items-center gap-2 text-teal-400 text-xs font-semibold uppercase tracking-wider">
+              <Clock className="w-3.5 h-3.5" />
+              <span>Horário de Brasília</span>
+            </div>
+            {isScanningActive && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 animate-pulse">
+                <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
+                Escaneando ({sessionSecondsLeft}s)
+              </span>
+            )}
           </div>
           <div className="text-4xl md:text-5xl font-black tracking-tight tabular-nums text-white">
             {formattedTime}
@@ -820,6 +1068,51 @@ export default function Index() {
           <div className="text-xs text-slate-300 font-medium capitalize mt-1.5">
             {formattedDate}
           </div>
+        </div>
+
+        {/* Action Panel: Botão Iniciar Leitura no painel lateral também para comodidade */}
+        <div className="p-4 rounded-xl border border-teal-200/80 bg-teal-50/60 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-teal-900 font-bold text-xs uppercase tracking-wide">
+              <ScanLine className="w-4 h-4 text-teal-700" />
+              <span>Controle do Operador</span>
+            </div>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                isScanningActive
+                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                  : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {isScanningActive ? 'Janela Ativa' : 'Em Espera'}
+            </span>
+          </div>
+
+          <p className="text-[11px] text-teal-800 leading-snug">
+            {isScanningActive
+              ? `Janela de leitura aberta. Aproximação de rosto ou crachá autorizada (${sessionSecondsLeft}s restantes).`
+              : 'O totem não computa automaticamente quem passa. Clique para liberar 1 leitura.'}
+          </p>
+
+          {!isScanningActive ? (
+            <button
+              type="button"
+              onClick={startScanSession}
+              className="w-full py-2.5 px-3 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-2 btn-hover-scale"
+            >
+              <ScanLine className="w-4 h-4" />
+              <span>Iniciar Leitura de Ponto</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => stopScanSession('manual')}
+              className="w-full py-2.5 px-3 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center justify-center gap-2 btn-hover-scale"
+            >
+              <StopCircle className="w-4 h-4" />
+              <span>Cancelar Leitura</span>
+            </button>
+          )}
         </div>
 
         {/* Connection & Offline Status */}
