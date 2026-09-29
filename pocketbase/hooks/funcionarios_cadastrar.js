@@ -62,6 +62,27 @@ routerAdd('POST', '/backend/v1/funcionarios/cadastrar', (e) => {
     record.set('embedding', [])
   }
 
+  // Handle optional base64 photo data URL and save as file to record
+  const fotoBase64 = body.foto_base64 || ''
+  if (fotoBase64 && typeof fotoBase64 === 'string' && fotoBase64.startsWith('data:image/')) {
+    try {
+      const parts = fotoBase64.split(',')
+      if (parts.length === 2) {
+        const mimeMatch = parts[0].match(/:(.*?);/)
+        const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg'
+        let ext = 'jpg'
+        if (mimeType.includes('png')) ext = 'png'
+        else if (mimeType.includes('webp')) ext = 'webp'
+
+        const fileName = 'foto_' + Date.now() + '.' + ext
+        const fileObj = $filesystem.fileFromBase64(parts[1], fileName)
+        record.set('foto_referencia', fileObj)
+      }
+    } catch (photoErr) {
+      // Photo parsing failed, proceed saving without blocking employee creation
+    }
+  }
+
   $app.save(record)
 
   return e.json(200, {

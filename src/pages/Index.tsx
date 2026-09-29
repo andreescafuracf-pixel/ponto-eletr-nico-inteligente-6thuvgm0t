@@ -118,45 +118,80 @@ export default function Index() {
     initQrScanner()
   }, [])
 
-  // Start Camera Stream
+  // Start Camera Stream with robust constraints and error detection
   const startCamera = useCallback(async () => {
     setCameraError('')
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Seu navegador não suporta captura de vídeo ou esta página não está em HTTPS.')
+      setCameraActive(false)
+      return
+    }
+
     try {
       if (videoRef.current?.srcObject) {
         const oldStream = videoRef.current.srcObject as MediaStream
         oldStream.getTracks().forEach((t) => t.stop())
+        videoRef.current.srcObject = null
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          facingMode: 'user',
-        },
-        audio: false,
-      })
+      let stream: MediaStream | null = null
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: 'user',
+          },
+          audio: false,
+        })
+      } catch {
+        // Fallback constraint
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: true,
+          audio: false,
+        })
+      }
 
-      if (videoRef.current) {
+      if (videoRef.current && stream) {
         videoRef.current.srcObject = stream
         videoRef.current.onloadedmetadata = () => {
           videoRef.current?.play().catch(console.warn)
           setCameraActive(true)
         }
+        // Fallback if onloadedmetadata was already fired
+        if (videoRef.current.readyState >= 1) {
+          videoRef.current.play().catch(console.warn)
+          setCameraActive(true)
+        }
       }
     } catch (err: any) {
-      console.error('Falha ao acessar câmera:', err)
-      setCameraError('Permissão de câmera negada ou câmera não disponível neste dispositivo.')
+      console.error('Falha ao acessar câmera no Totem:', err)
+      let msg = 'Não foi possível acessar a câmera do totem.'
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        msg =
+          'Permissão de câmera negada. Permita o acesso à câmera nas configurações do seu navegador.'
+      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+        msg = 'Nenhuma câmera conectada foi encontrada neste dispositivo.'
+      } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+        msg =
+          'A câmera já está sendo usada por outra aba ou aplicativo. Feche outras abas e recarregue.'
+      } else if (err.name === 'OverconstrainedError') {
+        msg = 'Configuração de vídeo incompatível com o hardware.'
+      }
+      setCameraError(msg)
       setCameraActive(false)
     }
   }, [])
 
-  // Stop camera on unmount
+  // Stop camera on unmount or tab hide
   useEffect(() => {
     startCamera()
     return () => {
       if (videoRef.current?.srcObject) {
         const stream = videoRef.current.srcObject as MediaStream
         stream.getTracks().forEach((t) => t.stop())
+        videoRef.current.srcObject = null
       }
     }
   }, [startCamera])
