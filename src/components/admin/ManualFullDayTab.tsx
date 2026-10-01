@@ -1,0 +1,504 @@
+import { useState } from 'react'
+import type { Funcionario, PontoTipo } from '@/types/ponto'
+import pb from '@/lib/pocketbase/client'
+import {
+  CalendarDays,
+  Clock,
+  UserCheck,
+  AlertCircle,
+  CheckCircle2,
+  FileText,
+  Sparkles,
+  ArrowRight,
+  Info,
+} from 'lucide-react'
+
+interface ManualFullDayTabProps {
+  funcionarios: Funcionario[]
+  currentUserEmail: string
+  onSuccess: (date: string, funcionarioId: string) => void
+}
+
+interface FullDayFormState {
+  funcionarioId: string
+  data: string
+  entrada: string
+  pausaInicio: string
+  pausaFim: string
+  saida: string
+  justificativa: string
+}
+
+export function ManualFullDayTab({
+  funcionarios,
+  currentUserEmail,
+  onSuccess,
+}: ManualFullDayTabProps) {
+  const todayStr = new Date().toISOString().slice(0, 10)
+
+  const [form, setForm] = useState<FullDayFormState>({
+    funcionarioId: funcionarios[0]?.id || '',
+    data: todayStr,
+    entrada: '08:00',
+    pausaInicio: '12:00',
+    pausaFim: '13:00',
+    saida: '17:00',
+    justificativa: '',
+  })
+
+  const [submitting, setSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
+
+  // Quick preset helper
+  const applyPreset = (preset: 'padrao8h' | 'manha' | 'limpar') => {
+    setErrorMessage(null)
+    setSuccessMessage(null)
+    if (preset === 'padrao8h') {
+      setForm((prev) => ({
+        ...prev,
+        entrada: '08:00',
+        pausaInicio: '12:00',
+        pausaFim: '13:00',
+        saida: '17:00',
+      }))
+    } else if (preset === 'manha') {
+      setForm((prev) => ({
+        ...prev,
+        entrada: '08:00',
+        pausaInicio: '',
+        pausaFim: '',
+        saida: '12:00',
+      }))
+    } else {
+      setForm((prev) => ({
+        ...prev,
+        entrada: '',
+        pausaInicio: '',
+        pausaFim: '',
+        saida: '',
+      }))
+    }
+  }
+
+  const validateTimes = (): {
+    valid: boolean
+    error?: string
+    itemsToCreate?: { tipo: PontoTipo; hora: string }[]
+  } => {
+    const rawItems: { tipo: PontoTipo; hora: string; label: string }[] = []
+
+    if (form.entrada.trim()) {
+      rawItems.push({ tipo: 'entrada', hora: form.entrada.trim(), label: 'Entrada' })
+    }
+    if (form.pausaInicio.trim()) {
+      rawItems.push({
+        tipo: 'pausa_inicio',
+        hora: form.pausaInicio.trim(),
+        label: 'Saída para Intervalo',
+      })
+    }
+    if (form.pausaFim.trim()) {
+      rawItems.push({
+        tipo: 'pausa_fim',
+        hora: form.pausaFim.trim(),
+        label: 'Retorno do Intervalo',
+      })
+    }
+    if (form.saida.trim()) {
+      rawItems.push({ tipo: 'saida', hora: form.saida.trim(), label: 'Saída (Encerramento)' })
+    }
+
+    if (rawItems.length === 0) {
+      return { valid: false, error: 'Preencha pelo menos um horário para lançar o ponto.' }
+    }
+
+    // Interval consistency rules:
+    // If only one interval part is filled
+    if (form.pausaInicio.trim() && !form.pausaFim.trim() && form.saida.trim()) {
+      return {
+        valid: false,
+        error:
+          'Você informou a saída para intervalo, mas não informou o retorno do intervalo antes da saída final.',
+      }
+    }
+    if (!form.pausaInicio.trim() && form.pausaFim.trim()) {
+      return {
+        valid: false,
+        error: 'Você informou o retorno do intervalo sem informar a saída para o intervalo.',
+      }
+    }
+
+    // Chronological order verification
+    // Convert HH:MM to minutes
+    const toMinutes = (hhmm: string): number => {
+      const [h, m] = hhmm.split(':').map((v) => parseInt(v, 10))
+      return (h || 0) * 60 + (m || 0)
+    }
+
+    for (let i = 0; i < rawItems.length - 1; i++) {
+      const current = rawItems[i]
+      const next = rawItems[i + 1]
+      const minCurrent = toMinutes(current.hora)
+      const minNext = toMinutes(next.hora)
+
+      if (minCurrent >= minNext) {
+        return {
+          valid: false,
+          error: `Incoerência cronológica: "${current.label}" (${current.hora}) não pode ser igual ou posterior a "${next.label}" (${next.hora}). A sequência correta deve ser: Entrada < Saída para intervalo < Retorno do intervalo < Saída.`,
+        }
+      }
+    }
+
+    return {
+      valid: true,
+      itemsToCreate: rawItems.map((r) => ({ tipo: r.tipo, hora: r.hora })),
+    }
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setErrorMessage(null)
+    setSuccessMessage(null)
+
+    if (!form.funcionarioId) {
+      setErrorMessage('Selecione o colaborador.')
+      return
+    }
+    if (!form.data) {
+      setErrorMessage('Selecione o dia do ponto.')
+      return
+    }
+    if (!form.justificativa.trim()) {
+      setErrorMessage('A justificativa é obrigatória para qualquer lançamento manual de ponto.')
+      return
+    }
+
+    const validation = validateTimes()
+    if (!validation.valid || !validation.itemsToCreate) {
+      setErrorMessage(validation.error || 'Erro na validação de horários.')
+      return
+    }
+
+    setSubmitting(true)
+    const adminEmail = currentUserEmail || 'admin'
+
+    try {
+      // Create records sequentially to guarantee order and correct timestamps
+      const createdRecords: string[] = []
+
+      for (const item of validation.itemsToCreate) {
+        const combinedDateTime = `${form.data} ${item.hora}:00`
+        const localId = `manual-full-${form.funcionarioId}-${form.data}-${item.tipo}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
+
+        const record = await pb.collection('ponto_logs').create({
+          funcionario_id: form.funcionarioId,
+          data_hora_servidor: combinedDateTime,
+          data_hora_cliente: combinedDateTime,
+          tipo_entrada: 'Manual',
+          tipo: item.tipo,
+          dispositivo_origem: 'painel-admin-dia-completo',
+          geolocalizacao: 'Lançamento Manual Admin (Dia Completo)',
+          sincronizado: true,
+          local_id: localId,
+          origem_registro: 'manual',
+          justificativa: form.justificativa.trim(),
+          registrado_por: adminEmail,
+        })
+        createdRecords.push(record.id)
+      }
+
+      setSuccessMessage(
+        `Sucesso! ${validation.itemsToCreate.length} batida(s) lançada(s) com sucesso para o dia ${form.data.split('-').reverse().join('/')}.`,
+      )
+      // Reset justification
+      setForm((prev) => ({ ...prev, justificativa: '' }))
+      onSuccess(form.data, form.funcionarioId)
+    } catch (err: any) {
+      console.error('Erro ao salvar dia completo:', err)
+      setErrorMessage(
+        err.message ||
+          'Falha ao registrar batidas manuais. Verifique suas permissões de administrador.',
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const selectedFuncionario = funcionarios.find((f) => f.id === form.funcionarioId)
+
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="p-1.5 rounded-lg bg-teal-50 text-teal-700">
+              <CalendarDays className="w-5 h-5" />
+            </span>
+            <h3 className="text-base font-bold text-slate-900">
+              Aba 1 — Lançamento de Dia Completo
+            </h3>
+          </div>
+          <p className="text-xs text-slate-500 mt-1">
+            Selecione o colaborador e o dia para lançar os quatro horários do ciclo de jornada (ou
+            jornada corrida) de uma só vez.
+          </p>
+        </div>
+
+        {/* Quick presets */}
+        <div className="flex items-center gap-1.5 bg-slate-50 p-1 rounded-xl border border-slate-200 text-xs">
+          <span className="text-[11px] font-medium text-slate-500 px-2 flex items-center gap-1">
+            <Sparkles className="w-3 h-3 text-teal-600" />
+            Preencher:
+          </span>
+          <button
+            type="button"
+            onClick={() => applyPreset('padrao8h')}
+            className="px-2.5 py-1 bg-white hover:bg-slate-100 font-semibold text-slate-700 rounded-lg shadow-2xs border border-slate-200 transition-colors"
+          >
+            Padrão 8h (08-12-13-17)
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('manha')}
+            className="px-2.5 py-1 bg-white hover:bg-slate-100 font-semibold text-slate-700 rounded-lg shadow-2xs border border-slate-200 transition-colors"
+          >
+            Meio Período (08-12)
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset('limpar')}
+            className="px-2 py-1 text-slate-500 hover:text-slate-800 rounded-lg transition-colors"
+          >
+            Limpar
+          </button>
+        </div>
+      </div>
+
+      {errorMessage && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <span className="font-semibold block">Atenção no preenchimento:</span>
+            <span>{errorMessage}</span>
+          </div>
+        </div>
+      )}
+
+      {successMessage && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2.5">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          <span className="font-medium">{successMessage}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-6">
+        {/* Row 1: Employee and Date */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-teal-600" />
+              <span>Colaborador *</span>
+            </label>
+            <select
+              value={form.funcionarioId}
+              onChange={(e) => setForm((prev) => ({ ...prev, funcionarioId: e.target.value }))}
+              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium"
+              required
+            >
+              <option value="">Selecione o colaborador...</option>
+              {funcionarios.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.nome} — Matrícula: {f.matricula} {f.setor ? `(${f.setor})` : ''}
+                </option>
+              ))}
+            </select>
+            {selectedFuncionario && (
+              <span className="text-[11px] text-slate-400 mt-1 block">
+                Cargo: {selectedFuncionario.cargo || 'Não informado'} • Setor:{' '}
+                {selectedFuncionario.setor || 'Geral'}
+              </span>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
+              <CalendarDays className="w-3.5 h-3.5 text-teal-600" />
+              <span>Data da Jornada *</span>
+            </label>
+            <input
+              type="date"
+              value={form.data}
+              onChange={(e) => setForm((prev) => ({ ...prev, data: e.target.value }))}
+              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium"
+              required
+            ></input>
+            <span className="text-[11px] text-slate-400 mt-1 block">
+              As batidas serão criadas no fuso local desse dia.
+            </span>
+          </div>
+        </div>
+
+        {/* Row 2: Four Clock-in boxes */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-teal-600" />
+              <span>Horários da Jornada (Ciclo Completo)</span>
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Ordem: Entrada → Saída Int. → Retorno Int. → Saída
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Box 1: Entrada */}
+            <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  1. Entrada
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-700 uppercase bg-emerald-100/70 px-1.5 py-0.5 rounded">
+                  entrada
+                </span>
+              </div>
+              <input
+                type="time"
+                value={form.entrada}
+                onChange={(e) => setForm((prev) => ({ ...prev, entrada: e.target.value }))}
+                className="w-full px-3 py-2 text-sm bg-white border border-emerald-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                placeholder="--:--"
+              />
+              <span className="text-[10px] text-slate-500 block leading-tight">
+                Início do primeiro expediente do dia.
+              </span>
+            </div>
+
+            {/* Box 2: Saída Intervalo */}
+            <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-amber-800 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  2. Saída Intervalo
+                </span>
+                <span className="text-[10px] font-semibold text-amber-700 uppercase bg-amber-100/70 px-1.5 py-0.5 rounded">
+                  pausa_inicio
+                </span>
+              </div>
+              <input
+                type="time"
+                value={form.pausaInicio}
+                onChange={(e) => setForm((prev) => ({ ...prev, pausaInicio: e.target.value }))}
+                className="w-full px-3 py-2 text-sm bg-white border border-amber-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                placeholder="--:--"
+              />
+              <span className="text-[10px] text-slate-500 block leading-tight">
+                Saída para almoço ou intervalo.
+              </span>
+            </div>
+
+            {/* Box 3: Retorno Intervalo */}
+            <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/40 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-blue-800 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-blue-500" />
+                  3. Retorno Intervalo
+                </span>
+                <span className="text-[10px] font-semibold text-blue-700 uppercase bg-blue-100/70 px-1.5 py-0.5 rounded">
+                  pausa_fim
+                </span>
+              </div>
+              <input
+                type="time"
+                value={form.pausaFim}
+                onChange={(e) => setForm((prev) => ({ ...prev, pausaFim: e.target.value }))}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                placeholder="--:--"
+              />
+              <span className="text-[10px] text-slate-500 block leading-tight">
+                Fim do intervalo e retorno ao trabalho.
+              </span>
+            </div>
+
+            {/* Box 4: Saída Encerramento */}
+            <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/40 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-rose-800 flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-rose-500" />
+                  4. Saída Final
+                </span>
+                <span className="text-[10px] font-semibold text-rose-700 uppercase bg-rose-100/70 px-1.5 py-0.5 rounded">
+                  saida
+                </span>
+              </div>
+              <input
+                type="time"
+                value={form.saida}
+                onChange={(e) => setForm((prev) => ({ ...prev, saida: e.target.value }))}
+                className="w-full px-3 py-2 text-sm bg-white border border-rose-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+                placeholder="--:--"
+              />
+              <span className="text-[10px] text-slate-500 block leading-tight">
+                Encerramento da jornada diária.
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Row 3: Justificativa */}
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5 text-teal-600" />
+            <span>Justificativa Obrigatória *</span>
+          </label>
+          <textarea
+            rows={2}
+            value={form.justificativa}
+            onChange={(e) => setForm((prev) => ({ ...prev, justificativa: e.target.value }))}
+            placeholder="Informe o motivo do lançamento manual (ex: Colaborador sem acesso ao terminal; Falha de energia; Registro retroativo homologado pelo RH; etc.)"
+            className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+            required
+          />
+          <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1">
+            <span className="flex items-center gap-1">
+              <Info className="w-3 h-3 text-slate-400" />
+              Responsável registrado:{' '}
+              <strong className="text-slate-600 font-mono">{currentUserEmail || 'admin'}</strong>
+            </span>
+            <span>Mínimo 5 caracteres</span>
+          </div>
+        </div>
+
+        {/* Footer actions */}
+        <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 flex items-center gap-1.5">
+            <span>Sequência:</span>
+            <span className="font-semibold text-slate-700">Entrada</span>
+            <ArrowRight className="w-3 h-3 text-slate-400" />
+            <span className="font-semibold text-slate-700">Pausa Início</span>
+            <ArrowRight className="w-3 h-3 text-slate-400" />
+            <span className="font-semibold text-slate-700">Pausa Fim</span>
+            <ArrowRight className="w-3 h-3 text-slate-400" />
+            <span className="font-semibold text-slate-700">Saída</span>
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full sm:w-auto px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+          >
+            {submitting ? (
+              <span>Salvando Batidas...</span>
+            ) : (
+              <>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Salvar Batidas do Dia</span>
+              </>
+            )}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}

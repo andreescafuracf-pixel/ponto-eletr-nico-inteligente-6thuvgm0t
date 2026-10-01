@@ -31,7 +31,11 @@ import {
   RefreshCw,
   Sliders,
   Filter,
+  Layers,
+  CheckSquare,
 } from 'lucide-react'
+import { ManualFullDayTab } from '@/components/admin/ManualFullDayTab'
+import { ManualFillMissingTab } from '@/components/admin/ManualFillMissingTab'
 
 export default function Admin() {
   const { user } = useAuth()
@@ -447,6 +451,11 @@ export default function Admin() {
   // -------------------------------------------------------------
   // TAB 3: LANÇAMENTOS MANUAIS & CORREÇÃO DE PONTO
   // -------------------------------------------------------------
+  // Sub-tabs inside Lançamentos Manuais:
+  // 'dia-completo' (Aba 1) | 'completar-branco' (Aba 2) | 'historico' (Auditoria & Edição existente)
+  const [manualSubTab, setManualSubTab] = useState<
+    'dia-completo' | 'completar-branco' | 'historico'
+  >('dia-completo')
   const [manualLogs, setManualLogs] = useState<PontoLog[]>([])
   const [loadingManual, setLoadingManual] = useState(false)
   const [filterManualFuncionario, setFilterManualFuncionario] = useState<string>(
@@ -475,6 +484,7 @@ export default function Admin() {
   useEffect(() => {
     const qFunc = searchParams.get('funcionario')
     const qDate = searchParams.get('data')
+    const qSubTab = searchParams.get('subtab')
     if (qFunc) {
       setFilterManualFuncionario(qFunc)
       setFormFuncionarioId(qFunc)
@@ -483,8 +493,14 @@ export default function Admin() {
       setFilterManualDate(qDate)
       setFormData(qDate)
     }
-    if (qFunc || qDate) {
-      setIsFormOpen(true)
+    if (qSubTab === 'completar' || qSubTab === 'completar-branco') {
+      setManualSubTab('completar-branco')
+    } else if (qSubTab === 'historico') {
+      setManualSubTab('historico')
+    }
+    if ((qFunc || qDate) && !qSubTab) {
+      // Default to completing or editing
+      setManualSubTab('completar-branco')
     }
   }, [searchParams])
 
@@ -1035,169 +1051,260 @@ export default function Admin() {
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">
-                Lançamentos Manuais & Correção de Batidas
+              <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                <Edit3 className="w-5 h-5 text-teal-600" />
+                <span>Lançamentos Manuais & Correção de Batidas</span>
               </h2>
-              <p className="text-xs text-slate-500">
-                Ajuste inconsistências, esqueceu de bater ponto, atestados e batidas retroativas com
-                registro auditável
+              <p className="text-xs text-slate-500 mt-0.5">
+                Escolha entre o lançamento de dia completo com 4 horários, completar batidas em
+                branco ou auditar/editar o histórico.
               </p>
             </div>
 
             <button
               onClick={openNewManualModal}
-              className="px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center gap-2 shadow-sm transition-transform active:scale-95"
+              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors border border-slate-200"
+              title="Lançar uma batida avulsa individual"
             >
-              <Plus className="w-4 h-4" />
-              <span>Novo Lançamento Manual</span>
+              <Plus className="w-4 h-4 text-slate-500" />
+              <span>Batida Avulsa</span>
             </button>
           </div>
 
-          {/* Filters for Manual logs */}
-          <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm flex flex-wrap gap-4 items-center justify-between">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <CalendarDays className="w-4 h-4 text-slate-400" />
-                <input
-                  type="date"
-                  value={filterManualDate}
-                  onChange={(e) => setFilterManualDate(e.target.value)}
-                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Filter className="w-4 h-4 text-slate-400" />
-                <select
-                  value={filterManualFuncionario}
-                  onChange={(e) => setFilterManualFuncionario(e.target.value)}
-                  className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
-                >
-                  <option value="Todos">Todos os Colaboradores</option>
-                  {funcionarios.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.nome} ({f.matricula})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+          {/* Sub-tabs Bar */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+            <button
+              type="button"
+              onClick={() => setManualSubTab('dia-completo')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                manualSubTab === 'dia-completo'
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              <CalendarDays className="w-4 h-4" />
+              <span>Aba 1 — Lançamento de Dia Completo</span>
+            </button>
 
             <button
-              onClick={fetchManualLogs}
-              className="p-2 text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100 transition-colors"
-              title="Atualizar batidas"
+              type="button"
+              onClick={() => setManualSubTab('completar-branco')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                manualSubTab === 'completar-branco'
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
             >
-              <RefreshCw className={`w-4 h-4 ${loadingManual ? 'animate-spin' : ''}`} />
+              <CheckSquare className="w-4 h-4" />
+              <span>Aba 2 — Completar Horários em Branco</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setManualSubTab('historico')
+                fetchManualLogs()
+              }}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                manualSubTab === 'historico'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              <span>Histórico & Edição de Batidas</span>
             </button>
           </div>
 
-          {/* Table of logs matching current manual filter */}
-          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
-                <tr>
-                  <th className="py-3.5 px-4">Colaborador</th>
-                  <th className="py-3.5 px-4">Tipo</th>
-                  <th className="py-3.5 px-4">Data e Hora</th>
-                  <th className="py-3.5 px-4">Origem / Método</th>
-                  <th className="py-3.5 px-4">Justificativa</th>
-                  <th className="py-3.5 px-4">Registrado Por</th>
-                  <th className="py-3.5 px-4 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {loadingManual ? (
-                  <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">
-                      Carregando batidas para correção...
-                    </td>
-                  </tr>
-                ) : manualLogs.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">
-                      Nenhuma batida encontrada nesta data/filtro.
-                    </td>
-                  </tr>
-                ) : (
-                  manualLogs.map((log) => {
-                    const func = log.expand?.funcionario_id
-                    const tipoMeta = getTipoMeta(log.tipo)
-                    const dStr = log.data_hora_servidor
-                      ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
-                      : '—'
+          {/* Sub-tab 1: Dia Completo */}
+          {manualSubTab === 'dia-completo' && (
+            <ManualFullDayTab
+              funcionarios={funcionarios}
+              currentUserEmail={user?.email || user?.name || 'admin'}
+              onSuccess={(savedDate, savedFuncId) => {
+                setFilterManualDate(savedDate)
+                setFilterManualFuncionario(savedFuncId)
+                fetchManualLogs()
+              }}
+            />
+          )}
 
-                    return (
-                      <tr key={log.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3.5 px-4">
-                          <div className="font-bold text-slate-900">{func?.nome || '—'}</div>
-                          <div className="text-[10px] text-slate-400 font-mono">
-                            {func?.matricula}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${tipoMeta.bg} ${tipoMeta.text} ${tipoMeta.border}`}
-                          >
-                            <span className={`w-1.5 h-1.5 rounded-full ${tipoMeta.dot}`} />
-                            <span>{tipoMeta.label}</span>
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 font-semibold text-slate-800 tabular-nums">
-                          {dStr}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              log.origem_registro === 'manual'
-                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {log.origem_registro === 'manual'
-                              ? 'Manual'
-                              : `Auto (${log.tipo_entrada})`}
-                          </span>
-                        </td>
-                        <td
-                          className="py-3.5 px-4 text-slate-600 max-w-xs truncate"
-                          title={log.justificativa}
-                        >
-                          {log.justificativa ? (
-                            <span className="italic">{log.justificativa}</span>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px]">
-                          {log.registrado_por ||
-                            (log.origem_registro === 'manual' ? 'Admin' : 'Totem')}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              onClick={() => openEditManualModal(log)}
-                              className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded-lg transition-colors"
-                              title="Editar batida"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteManualRecord(log.id)}
-                              className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                              title="Excluir batida"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
+          {/* Sub-tab 2: Completar Horários em Branco */}
+          {manualSubTab === 'completar-branco' && (
+            <ManualFillMissingTab
+              funcionarios={funcionarios}
+              currentUserEmail={user?.email || user?.name || 'admin'}
+              initialFuncionarioId={
+                filterManualFuncionario !== 'Todos' ? filterManualFuncionario : funcionarios[0]?.id
+              }
+              initialDate={filterManualDate}
+              onSuccess={(savedDate, savedFuncId) => {
+                setFilterManualDate(savedDate)
+                setFilterManualFuncionario(savedFuncId)
+                fetchManualLogs()
+              }}
+            />
+          )}
+
+          {/* Sub-tab 3: Histórico, Auditoria & Edição de Batidas Existentes */}
+          {manualSubTab === 'historico' && (
+            <div className="space-y-4">
+              {/* Filters for Manual logs */}
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] p-4 shadow-sm flex flex-wrap gap-4 items-center justify-between">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <CalendarDays className="w-4 h-4 text-slate-400" />
+                    <input
+                      type="date"
+                      value={filterManualDate}
+                      onChange={(e) => setFilterManualDate(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-4 h-4 text-slate-400" />
+                    <select
+                      value={filterManualFuncionario}
+                      onChange={(e) => setFilterManualFuncionario(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                    >
+                      <option value="Todos">Todos os Colaboradores</option>
+                      {funcionarios.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.nome} ({f.matricula})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={openNewManualModal}
+                    className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Nova Batida Avulsa</span>
+                  </button>
+                  <button
+                    onClick={fetchManualLogs}
+                    className="p-2 text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100 transition-colors"
+                    title="Atualizar batidas"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingManual ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Table of logs matching current manual filter */}
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
+                    <tr>
+                      <th className="py-3.5 px-4">Colaborador</th>
+                      <th className="py-3.5 px-4">Tipo</th>
+                      <th className="py-3.5 px-4">Data e Hora</th>
+                      <th className="py-3.5 px-4">Origem / Método</th>
+                      <th className="py-3.5 px-4">Justificativa</th>
+                      <th className="py-3.5 px-4">Registrado Por</th>
+                      <th className="py-3.5 px-4 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {loadingManual ? (
+                      <tr>
+                        <td colSpan={7} className="py-12 text-center text-slate-400">
+                          Carregando batidas para correção...
                         </td>
                       </tr>
-                    )
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                    ) : manualLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-12 text-center text-slate-400">
+                          Nenhuma batida encontrada nesta data/filtro.
+                        </td>
+                      </tr>
+                    ) : (
+                      manualLogs.map((log) => {
+                        const func = log.expand?.funcionario_id
+                        const tipoMeta = getTipoMeta(log.tipo)
+                        const dStr = log.data_hora_servidor
+                          ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
+                          : '—'
+
+                        return (
+                          <tr key={log.id} className="hover:bg-slate-50 transition-colors">
+                            <td className="py-3.5 px-4">
+                              <div className="font-bold text-slate-900">{func?.nome || '—'}</div>
+                              <div className="text-[10px] text-slate-400 font-mono">
+                                {func?.matricula}
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${tipoMeta.bg} ${tipoMeta.text} ${tipoMeta.border}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${tipoMeta.dot}`} />
+                                <span>{tipoMeta.label}</span>
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 font-semibold text-slate-800 tabular-nums">
+                              {dStr}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  log.origem_registro === 'manual'
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {log.origem_registro === 'manual'
+                                  ? 'Manual'
+                                  : `Auto (${log.tipo_entrada})`}
+                              </span>
+                            </td>
+                            <td
+                              className="py-3.5 px-4 text-slate-600 max-w-xs truncate"
+                              title={log.justificativa}
+                            >
+                              {log.justificativa ? (
+                                <span className="italic">{log.justificativa}</span>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4 text-slate-500 font-mono text-[11px]">
+                              {log.registrado_por ||
+                                (log.origem_registro === 'manual' ? 'Admin' : 'Totem')}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  onClick={() => openEditManualModal(log)}
+                                  className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded-lg transition-colors"
+                                  title="Editar batida"
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteManualRecord(log.id)}
+                                  className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                  title="Excluir batida"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
