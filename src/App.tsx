@@ -1,4 +1,6 @@
-/* Main App Component - Handles routing, auth provider and layout */
+/**
+ * Main App Component - Handles routing, auth provider and layout
+ */
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { Toaster } from '@/components/ui/toaster'
 import { Toaster as Sonner } from '@/components/ui/sonner'
