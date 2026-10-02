@@ -2,13 +2,14 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import pb from '@/lib/pocketbase/client'
 import { useRealtime } from '@/hooks/use-realtime'
 import { Link } from 'react-router-dom'
-import type { PontoLog, Funcionario, PontoTipo } from '@/types/ponto'
+import type { PontoLog, Funcionario, PontoTipo, TotemDevice } from '@/types/ponto'
 import {
   groupLogsByDayAndFuncionario,
   getTipoMeta,
   calculateDailyWorkHours,
   formatMinutes,
 } from '@/lib/pontoCalculo'
+import { fetchTotems } from '@/services/pontoService'
 import {
   History,
   Download,
@@ -29,11 +30,13 @@ import {
   SlidersHorizontal,
   Coffee,
   CheckCircle2,
+  Monitor,
 } from 'lucide-react'
 
 export default function Historico() {
   const [logs, setLogs] = useState<PontoLog[]>([])
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
+  const [totemsList, setTotemsList] = useState<TotemDevice[]>([])
   const [loading, setLoading] = useState(true)
 
   // Filters
@@ -43,17 +46,32 @@ export default function Historico() {
   const [filterMetodo, setFilterMetodo] = useState<'Todos' | 'Facial' | 'QR' | 'Manual'>('Todos')
   const [filterTipo, setFilterTipo] = useState<string>('Todos')
   const [filterFuncionario, setFilterFuncionario] = useState<string>('Todos')
+  const [filterTotem, setFilterTotem] = useState<string>('Todos')
 
   // Pagination (30 per page)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
   const [totalItems, setTotalItems] = useState(0)
 
-  // Load all employees for filter dropdown
+  // Map totem ID to friendly name
+  const totemNameMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const t of totemsList) {
+      map.set(t.identificador, t.nome)
+    }
+    return map
+  }, [totemsList])
+
+  // Load all employees and totems
   useEffect(() => {
-    pb.collection('funcionarios')
-      .getFullList<Funcionario>({ sort: 'nome' })
-      .then(setFuncionarios)
+    Promise.all([
+      pb.collection('funcionarios').getFullList<Funcionario>({ sort: 'nome' }),
+      fetchTotems(),
+    ])
+      .then(([funcs, totems]) => {
+        setFuncionarios(funcs)
+        setTotemsList(totems)
+      })
       .catch(console.warn)
   }, [])
 
@@ -86,6 +104,11 @@ export default function Historico() {
         filterParts.push(`funcionario_id = "${filterFuncionario}"`)
       }
 
+      // Totem / Device filter
+      if (filterTotem !== 'Todos') {
+        filterParts.push(`dispositivo_origem = "${filterTotem}"`)
+      }
+
       const filterQuery = filterParts.join(' && ')
 
       const res = await pb.collection('ponto_logs').getList<PontoLog>(page, 30, {
@@ -103,7 +126,7 @@ export default function Historico() {
     } finally {
       setLoading(false)
     }
-  }, [page, startDate, endDate, filterMetodo, filterTipo, filterFuncionario])
+  }, [page, startDate, endDate, filterMetodo, filterTipo, filterFuncionario, filterTotem])
 
   useEffect(() => {
     fetchLogs()
@@ -412,6 +435,26 @@ export default function Historico() {
               </option>
             ))}
           </select>
+
+          {/* Totem filter */}
+          <div className="flex items-center gap-2">
+            <Monitor className="w-4 h-4 text-slate-400" />
+            <select
+              value={filterTotem}
+              onChange={(e) => {
+                setFilterTotem(e.target.value)
+                setPage(1)
+              }}
+              className="px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+            >
+              <option value="Todos">Todos os Totems / Terminais</option>
+              {totemsList.map((t) => (
+                <option key={t.id} value={t.identificador}>
+                  {t.nome} ({t.identificador})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         <div className="text-xs text-slate-500 font-medium">
@@ -428,6 +471,7 @@ export default function Historico() {
               <th className="py-3.5 px-4">Tipo de Batida</th>
               <th className="py-3.5 px-4">Data e Hora</th>
               <th className="py-3.5 px-4">Método / Origem</th>
+              <th className="py-3.5 px-4">Totem / Terminal</th>
               <th className="py-3.5 px-4">Resumo do Dia</th>
               <th className="py-3.5 px-4">Geolocalização</th>
               <th className="py-3.5 px-4 text-right">Ações</th>
@@ -436,7 +480,7 @@ export default function Historico() {
           <tbody className="divide-y divide-slate-100">
             {logs.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-12 text-center text-slate-400">
+                <td colSpan={8} className="py-12 text-center text-slate-400">
                   Nenhuma batida registrada encontrada para os filtros selecionados.
                 </td>
               </tr>
@@ -522,6 +566,19 @@ export default function Historico() {
                         )}
                       </div>
                     </td>
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center gap-1.5">
+                        <Monitor className="w-3.5 h-3.5 text-teal-600 flex-shrink-0" />
+                        <span
+                          className="font-medium text-slate-800 text-xs"
+                          title={log.dispositivo_origem}
+                        >
+                          {totemNameMap.get(log.dispositivo_origem) ||
+                            log.dispositivo_origem ||
+                            'Totem'}
+                        </span>
+                      </div>
+                    </td>
                     <td className="py-3.5 px-4 text-slate-700 text-xs">
                       {daySummary ? (
                         <div className="space-y-0.5">
@@ -548,9 +605,7 @@ export default function Historico() {
                           <span>{log.geolocalizacao}</span>
                         </span>
                       ) : (
-                        <span className="text-slate-400 font-mono text-[10px]">
-                          {log.dispositivo_origem}
-                        </span>
+                        <span className="text-slate-400 text-[10px]">—</span>
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-right">
@@ -626,6 +681,13 @@ export default function Historico() {
                     }`}
                   >
                     {log.tipo_entrada}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 text-xs text-slate-700 bg-slate-50 p-2 rounded-xl">
+                  <Monitor className="w-3.5 h-3.5 text-teal-600" />
+                  <span className="font-semibold">
+                    {totemNameMap.get(log.dispositivo_origem) || log.dispositivo_origem}
                   </span>
                 </div>
 

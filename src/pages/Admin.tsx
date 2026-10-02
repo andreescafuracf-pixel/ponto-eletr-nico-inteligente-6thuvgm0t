@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
-import type { Funcionario, PontoLog, PontoTipo, SystemUser } from '@/types/ponto'
+import type { Funcionario, PontoLog, PontoTipo, SystemUser, TotemDevice } from '@/types/ponto'
 import {
   calculateDailyWorkHours,
   formatMinutes,
@@ -33,22 +33,34 @@ import {
   Filter,
   Layers,
   CheckSquare,
+  Monitor,
 } from 'lucide-react'
 import { ManualFullDayTab } from '@/components/admin/ManualFullDayTab'
 import { ManualFillMissingTab } from '@/components/admin/ManualFillMissingTab'
+import { EspelhoPontoAssinavel } from '@/components/admin/EspelhoPontoAssinavel'
+import { fetchTotems } from '@/services/pontoService'
 
 export default function Admin() {
   const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  // Active Tab: 'relatorios' | 'usuarios' | 'lancamentos'
+  // Active Tab: 'relatorios' | 'espelho' | 'lancamentos' | 'usuarios' | 'totems'
   const initialTab = searchParams.get('tab') || 'relatorios'
-  const [activeTab, setActiveTab] = useState<'relatorios' | 'usuarios' | 'lancamentos'>(
-    initialTab === 'usuarios' || initialTab === 'lancamentos' ? initialTab : 'relatorios',
+  const [activeTab, setActiveTab] = useState<
+    'relatorios' | 'espelho' | 'lancamentos' | 'usuarios' | 'totems'
+  >(
+    initialTab === 'usuarios' ||
+      initialTab === 'lancamentos' ||
+      initialTab === 'espelho' ||
+      initialTab === 'totems'
+      ? (initialTab as any)
+      : 'relatorios',
   )
 
   // Keep query param updated
-  const handleTabChange = (tab: 'relatorios' | 'usuarios' | 'lancamentos') => {
+  const handleTabChange = (
+    tab: 'relatorios' | 'espelho' | 'lancamentos' | 'usuarios' | 'totems',
+  ) => {
     setActiveTab(tab)
     setSearchParams((prev) => {
       prev.set('tab', tab)
@@ -58,20 +70,38 @@ export default function Admin() {
 
   // Common data
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
+  const [totemsList, setTotemsList] = useState<TotemDevice[]>([])
   const [loadingCommon, setLoadingCommon] = useState(true)
 
-  useEffect(() => {
-    pb.collection('funcionarios')
-      .getFullList<Funcionario>({ sort: 'nome' })
-      .then((res) => {
-        setFuncionarios(res)
-        setLoadingCommon(false)
-      })
-      .catch((err) => {
-        console.warn('Erro ao carregar lista de funcionários:', err)
-        setLoadingCommon(false)
-      })
+  // Quick link target for Espelho de Ponto
+  const [espelhoTargetFuncionario, setEspelhoTargetFuncionario] = useState<string>(
+    searchParams.get('funcionario') || '',
+  )
+
+  // Totem Device Management Modal/Form
+  const [totemModalOpen, setTotemModalOpen] = useState(false)
+  const [newTotemNome, setNewTotemNome] = useState('')
+  const [newTotemIdentificador, setNewTotemIdentificador] = useState('')
+  const [newTotemLocalizacao, setNewTotemLocalizacao] = useState('')
+
+  const loadCommonData = useCallback(async () => {
+    try {
+      const [funcs, totems] = await Promise.all([
+        pb.collection('funcionarios').getFullList<Funcionario>({ sort: 'nome' }),
+        fetchTotems(),
+      ])
+      setFuncionarios(funcs)
+      setTotemsList(totems)
+    } catch (err) {
+      console.warn('Erro ao carregar dados comuns de admin:', err)
+    } finally {
+      setLoadingCommon(false)
+    }
   }, [])
+
+  useEffect(() => {
+    loadCommonData()
+  }, [loadCommonData])
 
   // -------------------------------------------------------------
   // TAB 1: RELATÓRIOS MENSAIS
@@ -651,10 +681,10 @@ export default function Admin() {
         </div>
 
         {/* Tab switch pills */}
-        <div className="flex items-center bg-white p-1 rounded-2xl border border-slate-200 shadow-sm">
+        <div className="flex items-center bg-white p-1 rounded-2xl border border-slate-200 shadow-sm overflow-x-auto max-w-full">
           <button
             onClick={() => handleTabChange('relatorios')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
               activeTab === 'relatorios'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -664,8 +694,19 @@ export default function Admin() {
             <span>Relatórios Mensais</span>
           </button>
           <button
+            onClick={() => handleTabChange('espelho')}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+              activeTab === 'espelho'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4 text-teal-400" />
+            <span>Espelho de Ponto (Folha)</span>
+          </button>
+          <button
             onClick={() => handleTabChange('lancamentos')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
               activeTab === 'lancamentos'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -675,8 +716,19 @@ export default function Admin() {
             <span>Lançamentos Manuais</span>
           </button>
           <button
+            onClick={() => handleTabChange('totems')}
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+              activeTab === 'totems'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Monitor className="w-4 h-4 text-teal-400" />
+            <span>Totems & Terminais</span>
+          </button>
+          <button
             onClick={() => handleTabChange('usuarios')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all ${
+            className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
               activeTab === 'usuarios'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -836,8 +888,9 @@ export default function Admin() {
                     <th className="py-3.5 px-4 text-center">Dias com Ponto</th>
                     <th className="py-3.5 px-4">Horas Trabalhadas</th>
                     <th className="py-3.5 px-4">Total de Pausas</th>
+                    <th className="py-3.5 px-4">Totems Utilizados</th>
                     <th className="py-3.5 px-4">Média Entrada</th>
-                    <th className="py-3.5 px-4 text-center">Atrasos (&gt; {expectedStartHour})</th>
+                    <th className="py-3.5 px-4 text-center">Atrasos</th>
                     <th className="py-3.5 px-4 text-center">Dias sem Registro</th>
                     <th className="py-3.5 px-4 text-right">Ação</th>
                   </tr>
@@ -911,16 +964,78 @@ export default function Admin() {
                             <span className="text-emerald-600 font-semibold">Integral</span>
                           )}
                         </td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex flex-wrap gap-1 max-w-[140px]">
+                            {(() => {
+                              const empLogs = reportLogs.filter(
+                                (l) => l.funcionario_id === item.funcionario.id,
+                              )
+                              const distinctDevices = Array.from(
+                                new Set(empLogs.map((l) => l.dispositivo_origem).filter(Boolean)),
+                              )
+                              if (distinctDevices.length === 0) {
+                                return <span className="text-[10px] text-slate-400">—</span>
+                              }
+                              return distinctDevices.map((dev) => {
+                                const foundTotem = totemsList.find((t) => t.identificador === dev)
+                                const label = foundTotem ? foundTotem.nome : dev
+                                return (
+                                  <span
+                                    key={dev}
+                                    className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700 font-medium border border-slate-200 truncate max-w-[130px]"
+                                    title={label}
+                                  >
+                                    {label}
+                                  </span>
+                                )
+                              })
+                            })()}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 font-semibold text-slate-800 tabular-nums">
+                          {item.avgEntry}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          {item.atrasosCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                              {item.atrasosCount}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          {item.diasSemRegistro > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                              {item.diasSemRegistro} dias
+                            </span>
+                          ) : (
+                            <span className="text-emerald-600 font-semibold">Integral</span>
+                          )}
+                        </td>
                         <td className="py-3.5 px-4 text-right">
-                          <button
-                            onClick={() => {
-                              setFilterManualFuncionario(item.funcionario.id)
-                              handleTabChange('lancamentos')
-                            }}
-                            className="text-xs font-semibold text-teal-600 hover:text-teal-800 hover:underline"
-                          >
-                            Ver Batidas
-                          </button>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              onClick={() => {
+                                setEspelhoTargetFuncionario(item.funcionario.id)
+                                handleTabChange('espelho')
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                              title="Visualizar espelho de ponto assinável"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                              <span>Espelho</span>
+                            </button>
+                            <button
+                              onClick={() => {
+                                setFilterManualFuncionario(item.funcionario.id)
+                                handleTabChange('lancamentos')
+                              }}
+                              className="text-xs font-semibold text-slate-600 hover:text-slate-900 hover:underline"
+                            >
+                              Batidas
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -933,7 +1048,249 @@ export default function Admin() {
       )}
 
       {/* ======================================================== */}
-      {/* TAB 2: GESTÃO DE USUÁRIOS */}
+      {/* TAB 2: ESPELHO DE PONTO ASSINÁVEL */}
+      {/* ======================================================== */}
+      {activeTab === 'espelho' && (
+        <EspelhoPontoAssinavel
+          initialFuncionarioId={
+            espelhoTargetFuncionario || (funcionarios[0] ? funcionarios[0].id : '')
+          }
+          initialMonth={selectedMonth}
+          initialYear={selectedYear}
+        />
+      )}
+
+      {/* ======================================================== */}
+      {/* TAB 4: CADASTRO E IDENTIFICAÇÃO DE TOTEMS */}
+      {/* ======================================================== */}
+      {activeTab === 'totems' && (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                <Monitor className="w-5 h-5 text-teal-600" />
+                <span>Terminais e Totems de Ponto</span>
+              </h2>
+              <p className="text-xs text-slate-500">
+                Cadastro dos totems físicos e quiosques biométricos instalados na empresa
+              </p>
+            </div>
+
+            <button
+              onClick={() => {
+                setNewTotemNome('')
+                setNewTotemIdentificador('')
+                setNewTotemLocalizacao('')
+                setTotemModalOpen(true)
+              }}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 shadow-sm transition-transform active:scale-95"
+            >
+              <Plus className="w-4 h-4 text-teal-400" />
+              <span>Cadastrar Novo Totem</span>
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
+                <tr>
+                  <th className="py-3.5 px-4">Nome do Totem</th>
+                  <th className="py-3.5 px-4">Identificador Único</th>
+                  <th className="py-3.5 px-4">Localização / Setor</th>
+                  <th className="py-3.5 px-4 text-center">Status</th>
+                  <th className="py-3.5 px-4 text-right">Ações</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {totemsList.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-slate-400">
+                      Nenhum totem cadastrado.
+                    </td>
+                  </tr>
+                ) : (
+                  totemsList.map((t) => (
+                    <tr key={t.id} className="hover:bg-slate-50 transition-colors">
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-3">
+                          <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 font-bold flex items-center justify-center text-xs">
+                            <Monitor className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <span className="font-bold text-slate-900 block">{t.nome}</span>
+                            <span className="text-[10px] text-slate-400">
+                              Cadastrado em {new Date(t.created).toLocaleDateString('pt-BR')}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 font-mono font-bold text-slate-700 text-xs">
+                        {t.identificador}
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-600">
+                        {t.localizacao || 'Não especificada'}
+                      </td>
+                      <td className="py-3.5 px-4 text-center">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            t.ativo
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              t.ativo ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          <span>{t.ativo ? 'Ativo' : 'Inativo'}</span>
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <button
+                          onClick={async () => {
+                            if (confirm(`Remover totem "${t.nome}"?`)) {
+                              try {
+                                await pb.collection('totems').delete(t.id)
+                                loadCommonData()
+                              } catch (err: any) {
+                                alert('Erro ao excluir totem: ' + err.message)
+                              }
+                            }
+                          }}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
+                          title="Excluir totem"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Criar Totem */}
+      {totemModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden text-slate-800 animate-slide-up-success">
+            <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-teal-600 flex items-center justify-center text-white">
+                  <Monitor className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm">Cadastrar Novo Totem</h3>
+                  <p className="text-[11px] text-teal-300">Terminal biométrico ou tablet fixo</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTotemModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault()
+                if (!newTotemNome.trim() || !newTotemIdentificador.trim()) {
+                  alert('Preencha o nome e o identificador do totem.')
+                  return
+                }
+                try {
+                  await pb.collection('totems').create({
+                    nome: newTotemNome.trim(),
+                    identificador: newTotemIdentificador.trim(),
+                    localizacao: newTotemLocalizacao.trim(),
+                    ativo: true,
+                  })
+                  setTotemModalOpen(false)
+                  loadCommonData()
+                } catch (err: any) {
+                  alert('Erro ao salvar totem: ' + (err.message || 'Verifique o identificador.'))
+                }
+              }}
+              className="p-6 space-y-4 text-xs"
+            >
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Nome do Totem *</label>
+                <input
+                  type="text"
+                  required
+                  value={newTotemNome}
+                  onChange={(e) => {
+                    setNewTotemNome(e.target.value)
+                    if (!newTotemIdentificador) {
+                      setNewTotemIdentificador(
+                        'web-' +
+                          e.target.value
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]/g, '-')
+                            .replace(/-+/g, '-'),
+                      )
+                    }
+                  }}
+                  placeholder="Ex: Totem Portaria Sul"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  Identificador Único (ID) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newTotemIdentificador}
+                  onChange={(e) => setNewTotemIdentificador(e.target.value)}
+                  placeholder="Ex: web-totem-sul"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                />
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  Usado internamente nas batidas (ex: web-totem-01, web-tablet-refeitorio)
+                </span>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Localização Física</label>
+                <input
+                  type="text"
+                  value={newTotemLocalizacao}
+                  onChange={(e) => setNewTotemLocalizacao(e.target.value)}
+                  placeholder="Ex: Entrada Principal / Recepção"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTotemModalOpen(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl shadow-sm"
+                >
+                  Salvar Totem
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* TAB 3: GESTÃO DE USUÁRIOS */}
       {/* ======================================================== */}
       {activeTab === 'usuarios' && (
         <div className="space-y-6">

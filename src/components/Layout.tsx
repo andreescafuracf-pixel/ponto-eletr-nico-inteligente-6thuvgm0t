@@ -7,6 +7,7 @@ import {
   History,
   Users,
   ShieldAlert,
+  FileSpreadsheet,
   LogOut,
   Menu,
   X,
@@ -34,6 +35,7 @@ export default function Layout() {
     { name: 'Cadastros', path: '/funcionarios/cadastrar', icon: UserPlus },
     { name: 'Histórico', path: '/historico', icon: History },
     { name: 'Funcionários', path: '/funcionarios', icon: Users },
+    { name: 'Espelho de Ponto', path: '/admin?tab=espelho', icon: FileSpreadsheet },
     { name: 'Administração', path: '/admin', icon: ShieldAlert },
   ]
 

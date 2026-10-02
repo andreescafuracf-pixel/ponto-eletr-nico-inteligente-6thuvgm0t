@@ -117,7 +117,7 @@ routerAdd('POST', '/backend/v1/ponto/registrar', (e) => {
     tipoEntradaVal = 'Manual'
   }
   record.set('tipo_entrada', tipoEntradaVal)
-  record.set('dispositivo_origem', body.dispositivo_origem || 'web-terminal')
+  record.set('dispositivo_origem', body.dispositivo_origem || 'web-totem-01')
   record.set('geolocalizacao', body.geolocalizacao || '')
   record.set('sincronizado', true)
   if (localId) {

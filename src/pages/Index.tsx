@@ -16,8 +16,13 @@ import {
   fetchFuncionariosAtivos,
   registrarPontoDirect,
   getCurrentCoordinates,
+  getDeviceOrigin,
+  setDeviceOrigin,
+  getDeviceName,
+  setDeviceName,
+  fetchTotems,
 } from '@/services/pontoService'
-import type { Funcionario, PontoLog, PontoTipo } from '@/types/ponto'
+import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
 import { inferNextTipo, getTipoMeta } from '@/lib/pontoCalculo'
 import pb from '@/lib/pocketbase/client'
 import {
@@ -42,10 +47,21 @@ import {
   StopCircle,
   Timer,
   ShieldAlert,
+  Monitor,
+  Settings2,
+  Check,
 } from 'lucide-react'
 
 export default function Index() {
   const { isOnline, pendingCount, refreshPendingCount } = useAuth()
+
+  // Totem terminal identification
+  const [currentDeviceId, setCurrentDeviceId] = useState<string>(getDeviceOrigin())
+  const [currentDeviceName, setCurrentDeviceName] = useState<string>(getDeviceName())
+  const [totemModalOpen, setTotemModalOpen] = useState(false)
+  const [availableTotems, setAvailableTotems] = useState<TotemDevice[]>([])
+  const [customTotemName, setCustomTotemName] = useState(currentDeviceName)
+  const [customTotemId, setCustomTotemId] = useState(currentDeviceId)
 
   // Mode: 'face' or 'qr'
   const [mode, setMode] = useState<'face' | 'qr'>('face')
@@ -108,11 +124,12 @@ export default function Index() {
     return () => clearInterval(timer)
   }, [])
 
-  // Load initial employees and recent logs
+  // Load initial employees, recent logs and totems
   const loadInitialData = useCallback(async () => {
     try {
-      const funcs = await fetchFuncionariosAtivos()
+      const [funcs, totemsList] = await Promise.all([fetchFuncionariosAtivos(), fetchTotems()])
       setFuncionarios(funcs)
+      setAvailableTotems(totemsList)
 
       const logs = await pb.collection('ponto_logs').getList<PontoLog>(1, 5, {
         sort: '-data_hora_servidor',
@@ -123,6 +140,14 @@ export default function Index() {
       console.warn('Erro ao carregar dados iniciais:', err)
     }
   }, [])
+
+  const handleSaveTotemConfig = (selectedId: string, selectedName: string) => {
+    setDeviceOrigin(selectedId)
+    setDeviceName(selectedName)
+    setCurrentDeviceId(selectedId)
+    setCurrentDeviceName(selectedName)
+    setTotemModalOpen(false)
+  }
 
   useEffect(() => {
     loadInitialData()
@@ -322,6 +347,7 @@ export default function Index() {
         tipo_entrada: tipoEntrada,
         tipo: inferredOfflineTipo,
         geolocalizacao: geo,
+        dispositivo_origem: currentDeviceId,
       })
 
       if (result.duplicate) {
@@ -666,6 +692,112 @@ export default function Index() {
 
   return (
     <div className="flex-1 flex flex-col lg:flex-row h-full min-h-[calc(100vh-64px)] lg:min-h-screen bg-[#F5F7FA]">
+      {/* Modal para Selecionar ou Configurar Totem */}
+      {totemModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden text-slate-800 animate-slide-up-success">
+            <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-teal-600 flex items-center justify-center text-white">
+                  <Monitor className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm">Identificação do Totem</h3>
+                  <p className="text-[11px] text-teal-300">
+                    Terminal em que este navegador está rodando
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTotemModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition-colors"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 text-xs">
+              <div>
+                <label className="font-semibold text-slate-700 block mb-2">
+                  Totems Cadastrados no Sistema:
+                </label>
+                <div className="space-y-2">
+                  {availableTotems.map((t) => {
+                    const isSelected = currentDeviceId === t.identificador
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => handleSaveTotemConfig(t.identificador, t.nome)}
+                        className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between ${
+                          isSelected
+                            ? 'bg-teal-50 border-teal-500 text-teal-900 shadow-sm'
+                            : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-bold text-xs flex items-center gap-1.5">
+                            <span>{t.nome}</span>
+                            {t.ativo && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                            ID: {t.identificador} {t.localizacao ? `• ${t.localizacao}` : ''}
+                          </div>
+                        </div>
+                        {isSelected && <Check className="w-4 h-4 text-teal-600 flex-shrink-0" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100">
+                <label className="font-semibold text-slate-700 block mb-1">
+                  Ou Definir Nome / ID Personalizado:
+                </label>
+                <div className="space-y-2.5 mt-2">
+                  <div>
+                    <span className="text-[11px] text-slate-500 block mb-1">Nome do Terminal:</span>
+                    <input
+                      type="text"
+                      value={customTotemName}
+                      onChange={(e) => setCustomTotemName(e.target.value)}
+                      placeholder="Ex: Totem Entrada Garagem"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-500 block mb-1">
+                      Identificador (ID Único):
+                    </span>
+                    <input
+                      type="text"
+                      value={customTotemId}
+                      onChange={(e) => setCustomTotemId(e.target.value)}
+                      placeholder="Ex: totem-garagem-01"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#14B8A6]/40"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!customTotemName.trim() || !customTotemId.trim()) return
+                      handleSaveTotemConfig(customTotemId.trim(), customTotemName.trim())
+                    }}
+                    className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl shadow-sm text-xs mt-2"
+                  >
+                    Salvar e Ativar Neste Totem
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Hidden container for QR helper */}
       <div id="qr-hidden-canvas-target" className="hidden" />
       <canvas ref={canvasRef} className="hidden" />
@@ -1047,6 +1179,40 @@ export default function Index() {
 
       {/* RIGHT SIDE PANEL (35% on desktop, stacked below on mobile) */}
       <div className="w-full lg:w-[380px] xl:w-[420px] bg-white border-l border-[#E2E8F0] flex flex-col p-6 space-y-6">
+        {/* Terminal / Totem Identifier Header */}
+        <div className="flex items-center justify-between p-3.5 bg-slate-900 text-white rounded-2xl border border-slate-800 shadow-sm">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-teal-600/30 text-teal-400 border border-teal-500/40 flex items-center justify-center flex-shrink-0">
+              <Monitor className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-bold text-teal-400 uppercase tracking-widest">
+                  TERMINAL ATUAL
+                </span>
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              </div>
+              <p className="text-xs font-bold text-slate-100 truncate" title={currentDeviceName}>
+                {currentDeviceName}
+              </p>
+              <p className="text-[10px] font-mono text-slate-400 truncate">ID: {currentDeviceId}</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCustomTotemName(currentDeviceName)
+              setCustomTotemId(currentDeviceId)
+              setTotemModalOpen(true)
+            }}
+            className="p-2 text-slate-400 hover:text-teal-300 hover:bg-slate-800 rounded-xl transition-colors border border-slate-700/60"
+            title="Trocar ou configurar nome do Totem"
+          >
+            <Settings2 className="w-4 h-4" />
+          </button>
+        </div>
+
         {/* Large Clock & Date */}
         <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white rounded-2xl p-6 shadow-md relative overflow-hidden">
           <div className="absolute -right-4 -bottom-4 w-24 h-24 bg-teal-500/10 rounded-full blur-xl pointer-events-none" />

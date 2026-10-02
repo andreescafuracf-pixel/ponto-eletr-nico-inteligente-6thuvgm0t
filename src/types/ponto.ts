@@ -60,3 +60,10 @@ export interface SystemUser {
   created: string
   updated?: string
 }
+
+export interface TotemDevice extends RecordModel {
+  nome: string
+  identificador: string
+  localizacao?: string
+  ativo: boolean
+}

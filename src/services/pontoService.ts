@@ -1,15 +1,47 @@
 import pb from '@/lib/pocketbase/client'
-import type { Funcionario, PontoLog, PendingClockIn } from '@/types/ponto'
+import type { Funcionario, PontoLog, PendingClockIn, TotemDevice } from '@/types/ponto'
 import { addPendingClockIn, getPendingClockIns, removePendingClockIn } from '@/lib/offlineQueue'
 
 export function getDeviceOrigin(): string {
-  if (typeof window === 'undefined') return 'web-unknown'
+  if (typeof window === 'undefined') return 'web-totem-01'
   let id = localStorage.getItem('pontointel_device_id')
   if (!id) {
-    id = 'web-' + Math.random().toString(36).substring(2, 10)
+    id = 'web-totem-01'
     localStorage.setItem('pontointel_device_id', id)
   }
   return id
+}
+
+export function setDeviceOrigin(id: string): void {
+  if (typeof window === 'undefined') return
+  localStorage.setItem('pontointel_device_id', id)
+}
+
+export function getDeviceName(): string {
+  if (typeof window === 'undefined') return 'Totem Portaria Principal'
+  let name = localStorage.getItem('pontointel_device_name')
+  if (!name) {
+    name = 'Totem Portaria Principal'
+    localStorage.setItem('pontointel_device_name', name)
+  }
+  return name
+}
+
+export function setDeviceName(name: string): void {
+  if (typeof window === 'undefined') return
+  localStorage.setItem('pontointel_device_name', name)
+}
+
+export async function fetchTotems(): Promise<TotemDevice[]> {
+  try {
+    const list = await pb.collection('totems').getFullList<TotemDevice>({
+      sort: 'nome',
+    })
+    return list
+  } catch (err) {
+    console.warn('Erro ao carregar totems:', err)
+    return []
+  }
 }
 
 export function getCurrentCoordinates(): Promise<string> {
@@ -62,6 +94,7 @@ export async function registrarPontoDirect(payload: {
   origem_registro?: 'auto' | 'manual'
   justificativa?: string
   registrado_por?: string
+  dispositivo_origem?: string
   local_id?: string
   geolocalizacao?: string
 }): Promise<{
@@ -74,7 +107,7 @@ export async function registrarPontoDirect(payload: {
 }> {
   const localId =
     payload.local_id || 'loc-' + Math.random().toString(36).substring(2, 12) + '-' + Date.now()
-  const dispositivoOrigem = getDeviceOrigin()
+  const dispositivoOrigem = payload.dispositivo_origem || getDeviceOrigin()
   const clientTime =
     payload.data_hora_cliente || new Date().toISOString().replace('T', ' ').slice(0, 19)
 
