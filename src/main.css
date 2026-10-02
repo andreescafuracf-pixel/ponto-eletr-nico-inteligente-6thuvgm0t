@@ -198,6 +198,17 @@
 
   .print\:break-inside-avoid {
     page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .print-page-break {
+    page-break-before: always !important;
+    break-before: page !important;
+  }
+
+  .print-avoid-break-inside {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   @page {

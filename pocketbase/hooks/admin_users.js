@@ -20,6 +20,7 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
           id: r.id,
           email: r.getString('email'),
           name: r.getString('name'),
+          role: r.getString('role') || 'usuario',
           verified: r.getBool('verified'),
           created: r.getString('created'),
           updated: r.getString('updated'),
@@ -53,10 +54,13 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
     try {
       const usersCol = $app.findCollectionByNameOrId('_pb_users_auth_')
       const newRec = new Record(usersCol)
+      const role = body.role === 'admin' ? 'admin' : 'usuario'
+
       newRec.setEmail(email)
       newRec.setPassword(password)
       newRec.setVerified(body.verified !== false)
       newRec.set('name', name || email.split('@')[0])
+      newRec.set('role', role)
       $app.save(newRec)
 
       return e.json(200, {
@@ -65,6 +69,7 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
           id: newRec.id,
           email: newRec.getString('email'),
           name: newRec.getString('name'),
+          role: newRec.getString('role') || 'usuario',
           verified: newRec.getBool('verified'),
         },
       })

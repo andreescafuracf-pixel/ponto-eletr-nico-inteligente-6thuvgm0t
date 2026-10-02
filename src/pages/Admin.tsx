@@ -39,9 +39,10 @@ import { ManualFullDayTab } from '@/components/admin/ManualFullDayTab'
 import { ManualFillMissingTab } from '@/components/admin/ManualFillMissingTab'
 import { EspelhoPontoAssinavel } from '@/components/admin/EspelhoPontoAssinavel'
 import { fetchTotems } from '@/services/pontoService'
+import { DoubleConfirmModal } from '@/components/admin/DoubleConfirmModal'
 
 export default function Admin() {
-  const { user } = useAuth()
+  const { user, isAdmin } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
 
   // Active Tab: 'relatorios' | 'espelho' | 'lancamentos' | 'usuarios' | 'totems'
@@ -341,6 +342,10 @@ export default function Admin() {
   const [selectedUserForReset, setSelectedUserForReset] = useState<SystemUser | null>(null)
   const [newPasswordValue, setNewPasswordValue] = useState('')
 
+  // Double confirmation modal for admin actions in history / single record
+  const [adminDoubleConfirmAction, setAdminDoubleConfirmAction] = useState<any>(null)
+  const [isAdminDoubleConfirmOpen, setIsAdminDoubleConfirmOpen] = useState(false)
+
   const fetchUsers = useCallback(async () => {
     setLoadingUsers(true)
     try {
@@ -568,6 +573,10 @@ export default function Admin() {
   }, [activeTab, fetchManualLogs])
 
   const openNewManualModal = () => {
+    if (!isAdmin) {
+      alert('Apenas administradores podem lançar batidas de ponto avulsas.')
+      return
+    }
     setEditingLogId(null)
     setFormFuncionarioId(funcionarios[0]?.id || '')
     setFormData(filterManualDate || now.toISOString().slice(0, 10))
@@ -579,6 +588,10 @@ export default function Admin() {
   }
 
   const openEditManualModal = (log: PontoLog) => {
+    if (!isAdmin) {
+      alert('Apenas administradores podem editar batidas de ponto.')
+      return
+    }
     setEditingLogId(log.id)
     setFormFuncionarioId(log.funcionario_id)
     const dt = log.data_hora_servidor || ''
@@ -595,6 +608,11 @@ export default function Admin() {
     e.preventDefault()
     setFormError(null)
 
+    if (!isAdmin) {
+      setFormError('Apenas administradores podem realizar lançamentos manuais.')
+      return
+    }
+
     if (!formFuncionarioId) {
       setFormError('Selecione o funcionário.')
       return
@@ -608,62 +626,104 @@ export default function Admin() {
       return
     }
 
-    setFormSubmitting(true)
-    const combinedDateTime = `${formData} ${formHora}:00`
-    const adminEmail = user?.email || user?.name || 'admin'
+    const targetFunc = funcionarios.find((f) => f.id === formFuncionarioId)
+    const tipoMeta = getTipoMeta(formTipo)
 
-    try {
-      if (editingLogId) {
-        // Edit existing record
-        await pb.collection('ponto_logs').update(editingLogId, {
-          funcionario_id: formFuncionarioId,
-          data_hora_servidor: combinedDateTime,
-          data_hora_cliente: combinedDateTime,
-          tipo: formTipo,
-          origem_registro: 'manual',
-          justificativa: formJustificativa.trim(),
-          registrado_por: adminEmail,
-        })
-      } else {
-        // Create brand new manual record
-        await pb.collection('ponto_logs').create({
-          funcionario_id: formFuncionarioId,
-          data_hora_servidor: combinedDateTime,
-          data_hora_cliente: combinedDateTime,
-          tipo_entrada: 'Manual',
-          tipo: formTipo,
-          dispositivo_origem: 'painel-admin-manual',
-          geolocalizacao: 'Lançamento Manual Admin',
-          sincronizado: true,
-          local_id: 'manual-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now(),
-          origem_registro: 'manual',
-          justificativa: formJustificativa.trim(),
-          registrado_por: adminEmail,
-        })
-      }
+    // Trigger Double Confirmation for Admin
+    setAdminDoubleConfirmAction({
+      title: editingLogId ? 'Confirmar alteração de batida?' : 'Confirmar novo lançamento avulso?',
+      description: 'Esta ação ficará registrada na auditoria com identificação do administrador.',
+      details: [
+        { label: 'Colaborador', value: targetFunc?.nome || '—' },
+        { label: 'Data', value: formData.split('-').reverse().join('/') },
+        { label: 'Horário', value: formHora },
+        { label: 'Tipo', value: tipoMeta.label },
+        { label: 'Justificativa', value: formJustificativa.trim() },
+        { label: 'Administrador Responsável', value: user?.email || user?.name || 'admin' },
+      ],
+      confirmText: 'Confirmar e Gravar na Auditoria',
+      variant: 'primary',
+      onConfirm: async () => {
+        setFormSubmitting(true)
+        const combinedDateTime = `${formData} ${formHora}:00`
+        const adminEmail = user?.email || user?.name || 'admin'
 
-      setIsFormOpen(false)
-      fetchManualLogs()
-    } catch (err: any) {
-      console.error('Erro ao salvar registro de ponto:', err)
-      setFormError(err.message || 'Falha ao salvar lançamento manual.')
-    } finally {
-      setFormSubmitting(false)
-    }
+        try {
+          if (editingLogId) {
+            await pb.collection('ponto_logs').update(editingLogId, {
+              funcionario_id: formFuncionarioId,
+              data_hora_servidor: combinedDateTime,
+              data_hora_cliente: combinedDateTime,
+              tipo: formTipo,
+              origem_registro: 'manual',
+              justificativa: formJustificativa.trim(),
+              registrado_por: adminEmail,
+            })
+          } else {
+            await pb.collection('ponto_logs').create({
+              funcionario_id: formFuncionarioId,
+              data_hora_servidor: combinedDateTime,
+              data_hora_cliente: combinedDateTime,
+              tipo_entrada: 'Manual',
+              tipo: formTipo,
+              dispositivo_origem: 'painel-admin-manual',
+              geolocalizacao: 'Lançamento Manual Admin',
+              sincronizado: true,
+              local_id: 'manual-' + Math.random().toString(36).substring(2, 10) + '-' + Date.now(),
+              origem_registro: 'manual',
+              justificativa: formJustificativa.trim(),
+              registrado_por: adminEmail,
+            })
+          }
+
+          setIsFormOpen(false)
+          fetchManualLogs()
+        } catch (err: any) {
+          console.error('Erro ao salvar registro de ponto:', err)
+          setFormError(err.message || 'Falha ao salvar lançamento manual.')
+          throw err
+        } finally {
+          setFormSubmitting(false)
+        }
+      },
+    })
+    setIsAdminDoubleConfirmOpen(true)
   }
 
   const handleDeleteManualRecord = async (logId: string) => {
-    const ok = window.confirm(
-      'Tem certeza que deseja excluir esta batida de ponto? Essa ação não pode ser desfeita.',
-    )
-    if (!ok) return
-
-    try {
-      await pb.collection('ponto_logs').delete(logId)
-      fetchManualLogs()
-    } catch (err: any) {
-      alert('Erro ao excluir batida: ' + (err.message || 'Verifique suas permissões.'))
+    if (!isAdmin) {
+      alert('Apenas administradores podem excluir batidas de ponto.')
+      return
     }
+
+    const logToDel = manualLogs.find((l) => l.id === logId)
+    const func = logToDel?.expand?.funcionario_id
+
+    // Double confirmation for deletion: requires typing "EXCLUIR"
+    setAdminDoubleConfirmAction({
+      title: 'Excluir definitivamente esta batida de ponto?',
+      description:
+        'Esta batida será removida da base de dados e da folha do colaborador. Ação auditada.',
+      variant: 'danger',
+      requireTypedWord: 'EXCLUIR',
+      details: [
+        { label: 'Colaborador', value: func?.nome || '—' },
+        { label: 'Data e Hora', value: logToDel?.data_hora_servidor || '—' },
+        { label: 'Tipo', value: getTipoMeta(logToDel?.tipo).label },
+        { label: 'Administrador Responsável', value: user?.email || user?.name || 'admin' },
+      ],
+      confirmText: 'Excluir Definitivamente',
+      onConfirm: async () => {
+        try {
+          await pb.collection('ponto_logs').delete(logId)
+          fetchManualLogs()
+        } catch (err: any) {
+          alert('Erro ao excluir batida: ' + (err.message || 'Verifique suas permissões.'))
+          throw err
+        }
+      },
+    })
+    setIsAdminDoubleConfirmOpen(true)
   }
 
   return (
@@ -1320,6 +1380,7 @@ export default function Admin() {
                 <tr>
                   <th className="py-3.5 px-4">Nome do Usuário</th>
                   <th className="py-3.5 px-4">E-mail</th>
+                  <th className="py-3.5 px-4">Perfil / Permissão</th>
                   <th className="py-3.5 px-4">Status de Verificação</th>
                   <th className="py-3.5 px-4">Criado em</th>
                   <th className="py-3.5 px-4 text-right">Ações</th>
@@ -1351,6 +1412,24 @@ export default function Admin() {
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px]">
                         {u.email}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            u.role === 'admin' ||
+                            u.email.toLowerCase() === 'andre_scafuracf@hotmail.com'
+                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          <ShieldAlert className="w-3 h-3" />
+                          <span>
+                            {u.role === 'admin' ||
+                            u.email.toLowerCase() === 'andre_scafuracf@hotmail.com'
+                              ? 'Administrador'
+                              : 'Usuário Padrão'}
+                          </span>
+                        </span>
                       </td>
                       <td className="py-3.5 px-4">
                         <span
@@ -1406,6 +1485,22 @@ export default function Admin() {
       {/* ======================================================== */}
       {activeTab === 'lancamentos' && (
         <div className="space-y-6">
+          {!isAdmin && (
+            <div className="p-3.5 bg-slate-100 border border-slate-300 text-slate-800 rounded-2xl flex items-center gap-3 text-xs">
+              <div className="w-8 h-8 rounded-xl bg-slate-200 text-slate-700 flex items-center justify-center flex-shrink-0">
+                <ShieldAlert className="w-4 h-4" />
+              </div>
+              <div>
+                <span className="font-bold block">Acesso Restrito: Apenas Administradores</span>
+                <span className="text-slate-600">
+                  Lançamentos manuais, preenchimento de horários em branco e edição de batidas são
+                  exclusivos para o perfil administrador com dupla confirmação e registro em
+                  auditoria.
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -1418,14 +1513,21 @@ export default function Admin() {
               </p>
             </div>
 
-            <button
-              onClick={openNewManualModal}
-              className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors border border-slate-200"
-              title="Lançar uma batida avulsa individual"
-            >
-              <Plus className="w-4 h-4 text-slate-500" />
-              <span>Batida Avulsa</span>
-            </button>
+            {isAdmin ? (
+              <button
+                onClick={openNewManualModal}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl flex items-center gap-2 transition-colors border border-slate-200"
+                title="Lançar uma batida avulsa individual"
+              >
+                <Plus className="w-4 h-4 text-slate-500" />
+                <span>Batida Avulsa</span>
+              </button>
+            ) : (
+              <div className="px-3 py-1.5 bg-slate-100 text-slate-500 text-xs rounded-xl flex items-center gap-1.5 border border-slate-200">
+                <ShieldAlert className="w-3.5 h-3.5 text-slate-400" />
+                <span>Apenas Admin pode lançar</span>
+              </div>
+            )}
           </div>
 
           {/* Sub-tabs Bar */}
@@ -1478,6 +1580,7 @@ export default function Admin() {
             <ManualFullDayTab
               funcionarios={funcionarios}
               currentUserEmail={user?.email || user?.name || 'admin'}
+              isAdmin={isAdmin}
               onSuccess={(savedDate, savedFuncId) => {
                 setFilterManualDate(savedDate)
                 setFilterManualFuncionario(savedFuncId)
@@ -1491,6 +1594,7 @@ export default function Admin() {
             <ManualFillMissingTab
               funcionarios={funcionarios}
               currentUserEmail={user?.email || user?.name || 'admin'}
+              isAdmin={isAdmin}
               initialFuncionarioId={
                 filterManualFuncionario !== 'Todos' ? filterManualFuncionario : funcionarios[0]?.id
               }
@@ -1637,20 +1741,31 @@ export default function Admin() {
                             </td>
                             <td className="py-3.5 px-4 text-right">
                               <div className="flex items-center justify-end gap-2">
-                                <button
-                                  onClick={() => openEditManualModal(log)}
-                                  className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded-lg transition-colors"
-                                  title="Editar batida"
-                                >
-                                  <Edit3 className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteManualRecord(log.id)}
-                                  className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                                  title="Excluir batida"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                                {isAdmin ? (
+                                  <>
+                                    <button
+                                      onClick={() => openEditManualModal(log)}
+                                      className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded-lg transition-colors"
+                                      title="Editar batida (Requer dupla confirmação)"
+                                    >
+                                      <Edit3 className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteManualRecord(log.id)}
+                                      className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                                      title="Excluir batida (Requer dupla confirmação)"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span
+                                    className="text-[11px] text-slate-400 italic px-2"
+                                    title="Apenas administradores podem editar ou excluir"
+                                  >
+                                    Somente leitura
+                                  </span>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1923,6 +2038,16 @@ export default function Admin() {
           </div>
         </div>
       )}
+
+      {/* Double confirmation modal for admin operations */}
+      <DoubleConfirmModal
+        open={isAdminDoubleConfirmOpen}
+        action={adminDoubleConfirmAction}
+        onClose={() => {
+          setIsAdminDoubleConfirmOpen(false)
+          setAdminDoubleConfirmAction(null)
+        }}
+      />
     </div>
   )
 }

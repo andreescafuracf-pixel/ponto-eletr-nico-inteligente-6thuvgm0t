@@ -199,6 +199,12 @@ export function InlineEditPontoModal({
       return
     }
 
+    // Step 2 double confirmation prompt:
+    const confirmed = window.confirm(
+      'CONFIRMAÇÃO FINAL: Deseja realmente remover esta batida de ponto? Esta ação ficará registrada na auditoria.',
+    )
+    if (!confirmed) return
+
     setIsDeleting(true)
     setErrorMessage(null)
     try {

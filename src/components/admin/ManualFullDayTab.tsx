@@ -16,6 +16,7 @@ import {
 interface ManualFullDayTabProps {
   funcionarios: Funcionario[]
   currentUserEmail: string
+  isAdmin?: boolean
   onSuccess: (date: string, funcionarioId: string) => void
 }
 
@@ -32,6 +33,7 @@ interface FullDayFormState {
 export function ManualFullDayTab({
   funcionarios,
   currentUserEmail,
+  isAdmin = true,
   onSuccess,
 }: ManualFullDayTabProps) {
   const todayStr = new Date().toISOString().slice(0, 10)
@@ -49,6 +51,10 @@ export function ManualFullDayTab({
   const [submitting, setSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [confirmStep, setConfirmStep] = useState(false)
+  const [validationCache, setValidationCache] = useState<
+    { tipo: PontoTipo; hora: string }[] | null
+  >(null)
 
   // Quick preset helper
   const applyPreset = (preset: 'padrao8h' | 'manha' | 'limpar') => {
@@ -161,6 +167,11 @@ export function ManualFullDayTab({
     setErrorMessage(null)
     setSuccessMessage(null)
 
+    if (!isAdmin) {
+      setErrorMessage('Apenas administradores podem realizar lançamentos manuais de ponto.')
+      return
+    }
+
     if (!form.funcionarioId) {
       setErrorMessage('Selecione o colaborador.')
       return
@@ -180,14 +191,22 @@ export function ManualFullDayTab({
       return
     }
 
+    // Step 1: Open double confirmation dialog if not confirmed yet
+    if (!confirmStep) {
+      setValidationCache(validation.itemsToCreate)
+      setConfirmStep(true)
+      return
+    }
+
     setSubmitting(true)
     const adminEmail = currentUserEmail || 'admin'
+    const itemsToSave = validationCache || validation.itemsToCreate
 
     try {
       // Create records sequentially to guarantee order and correct timestamps
       const createdRecords: string[] = []
 
-      for (const item of validation.itemsToCreate) {
+      for (const item of itemsToSave) {
         const combinedDateTime = `${form.data} ${item.hora}:00`
         const localId = `manual-full-${form.funcionarioId}-${form.data}-${item.tipo}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
 
@@ -209,9 +228,11 @@ export function ManualFullDayTab({
       }
 
       setSuccessMessage(
-        `Sucesso! ${validation.itemsToCreate.length} batida(s) lançada(s) com sucesso para o dia ${form.data.split('-').reverse().join('/')}.`,
+        `Sucesso! ${itemsToSave.length} batida(s) lançada(s) com sucesso para o dia ${form.data.split('-').reverse().join('/')}. Registrado na auditoria.`,
       )
-      // Reset justification
+      // Reset justification & confirmation
+      setConfirmStep(false)
+      setValidationCache(null)
       setForm((prev) => ({ ...prev, justificativa: '' }))
       onSuccess(form.data, form.funcionarioId)
     } catch (err: any) {
@@ -229,6 +250,16 @@ export function ManualFullDayTab({
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
+      {!isAdmin && (
+        <div className="p-3.5 bg-slate-100 border border-slate-300 text-slate-800 rounded-xl flex items-center gap-2.5 text-xs">
+          <AlertCircle className="w-4 h-4 text-slate-600 flex-shrink-0" />
+          <span>
+            <strong>Acesso restrito:</strong> Apenas administradores podem realizar lançamentos de
+            dia completo. Os controles abaixo estão desabilitados para o seu perfil.
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
         <div>
           <div className="flex items-center gap-2">
@@ -253,22 +284,25 @@ export function ManualFullDayTab({
           </span>
           <button
             type="button"
+            disabled={!isAdmin}
             onClick={() => applyPreset('padrao8h')}
-            className="px-2.5 py-1 bg-white hover:bg-slate-100 font-semibold text-slate-700 rounded-lg shadow-2xs border border-slate-200 transition-colors"
+            className="px-2.5 py-1 bg-white hover:bg-slate-100 font-semibold text-slate-700 rounded-lg shadow-2xs border border-slate-200 transition-colors disabled:opacity-50"
           >
             Padrão 8h (08-12-13-17)
           </button>
           <button
             type="button"
+            disabled={!isAdmin}
             onClick={() => applyPreset('manha')}
-            className="px-2.5 py-1 bg-white hover:bg-slate-100 font-semibold text-slate-700 rounded-lg shadow-2xs border border-slate-200 transition-colors"
+            className="px-2.5 py-1 bg-white hover:bg-slate-100 font-semibold text-slate-700 rounded-lg shadow-2xs border border-slate-200 transition-colors disabled:opacity-50"
           >
             Meio Período (08-12)
           </button>
           <button
             type="button"
+            disabled={!isAdmin}
             onClick={() => applyPreset('limpar')}
-            className="px-2 py-1 text-slate-500 hover:text-slate-800 rounded-lg transition-colors"
+            className="px-2 py-1 text-slate-500 hover:text-slate-800 rounded-lg transition-colors disabled:opacity-50"
           >
             Limpar
           </button>
@@ -301,9 +335,13 @@ export function ManualFullDayTab({
               <span>Colaborador *</span>
             </label>
             <select
+              disabled={!isAdmin}
               value={form.funcionarioId}
-              onChange={(e) => setForm((prev) => ({ ...prev, funcionarioId: e.target.value }))}
-              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium"
+              onChange={(e) => {
+                setForm((prev) => ({ ...prev, funcionarioId: e.target.value }))
+                setConfirmStep(false)
+              }}
+              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium disabled:opacity-60"
               required
             >
               <option value="">Selecione o colaborador...</option>
@@ -327,10 +365,14 @@ export function ManualFullDayTab({
               <span>Data da Jornada *</span>
             </label>
             <input
+              disabled={!isAdmin}
               type="date"
               value={form.data}
-              onChange={(e) => setForm((prev) => ({ ...prev, data: e.target.value }))}
-              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium"
+              onChange={(e) => {
+                setForm((prev) => ({ ...prev, data: e.target.value }))
+                setConfirmStep(false)
+              }}
+              className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium disabled:opacity-60"
               required
             ></input>
             <span className="text-[11px] text-slate-400 mt-1 block">
@@ -364,10 +406,14 @@ export function ManualFullDayTab({
                 </span>
               </div>
               <input
+                disabled={!isAdmin}
                 type="time"
                 value={form.entrada}
-                onChange={(e) => setForm((prev) => ({ ...prev, entrada: e.target.value }))}
-                className="w-full px-3 py-2 text-sm bg-white border border-emerald-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, entrada: e.target.value }))
+                  setConfirmStep(false)
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-emerald-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 disabled:opacity-60"
                 placeholder="--:--"
               />
               <span className="text-[10px] text-slate-500 block leading-tight">
@@ -387,10 +433,14 @@ export function ManualFullDayTab({
                 </span>
               </div>
               <input
+                disabled={!isAdmin}
                 type="time"
                 value={form.pausaInicio}
-                onChange={(e) => setForm((prev) => ({ ...prev, pausaInicio: e.target.value }))}
-                className="w-full px-3 py-2 text-sm bg-white border border-amber-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, pausaInicio: e.target.value }))
+                  setConfirmStep(false)
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-amber-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 disabled:opacity-60"
                 placeholder="--:--"
               />
               <span className="text-[10px] text-slate-500 block leading-tight">
@@ -410,10 +460,14 @@ export function ManualFullDayTab({
                 </span>
               </div>
               <input
+                disabled={!isAdmin}
                 type="time"
                 value={form.pausaFim}
-                onChange={(e) => setForm((prev) => ({ ...prev, pausaFim: e.target.value }))}
-                className="w-full px-3 py-2 text-sm bg-white border border-blue-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, pausaFim: e.target.value }))
+                  setConfirmStep(false)
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60"
                 placeholder="--:--"
               />
               <span className="text-[10px] text-slate-500 block leading-tight">
@@ -433,10 +487,14 @@ export function ManualFullDayTab({
                 </span>
               </div>
               <input
+                disabled={!isAdmin}
                 type="time"
                 value={form.saida}
-                onChange={(e) => setForm((prev) => ({ ...prev, saida: e.target.value }))}
-                className="w-full px-3 py-2 text-sm bg-white border border-rose-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, saida: e.target.value }))
+                  setConfirmStep(false)
+                }}
+                className="w-full px-3 py-2 text-sm bg-white border border-rose-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30 disabled:opacity-60"
                 placeholder="--:--"
               />
               <span className="text-[10px] text-slate-500 block leading-tight">
@@ -453,13 +511,17 @@ export function ManualFullDayTab({
             <span>Justificativa Obrigatória *</span>
           </label>
           <textarea
-            rows={2}
+            disabled={!isAdmin}
+            rows={3}
             value={form.justificativa}
-            onChange={(e) => setForm((prev) => ({ ...prev, justificativa: e.target.value }))}
-            placeholder="Informe o motivo do lançamento manual (ex: Colaborador sem acesso ao terminal; Falha de energia; Registro retroativo homologado pelo RH; etc.)"
-            className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30"
+            onChange={(e) => {
+              setForm((prev) => ({ ...prev, justificativa: e.target.value }))
+              setConfirmStep(false)
+            }}
+            placeholder="Descreva detalhadamente o motivo do lançamento manual (ex: Colaborador esqueceu de registrar o ciclo completo; Falha de energia nos totens; Ajuste aprovado pela diretoria/RH)..."
+            className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 font-medium text-slate-900 disabled:opacity-60"
             required
-          />
+          />{' '}
           <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1">
             <span className="flex items-center gap-1">
               <Info className="w-3 h-3 text-slate-400" />
@@ -483,20 +545,61 @@ export function ManualFullDayTab({
             <span className="font-semibold text-slate-700">Saída</span>
           </div>
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full sm:w-auto px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
-          >
-            {submitting ? (
-              <span>Salvando Batidas...</span>
-            ) : (
-              <>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Salvar Batidas do Dia</span>
-              </>
-            )}
-          </button>
+          {/* Double confirmation box if in step 2 */}
+          {confirmStep && isAdmin && (
+            <div className="w-full p-4 bg-amber-50 border border-amber-300 rounded-2xl space-y-2 animate-in fade-in">
+              <div className="flex items-center gap-2 text-amber-900 font-bold text-xs">
+                <AlertCircle className="w-4 h-4 text-amber-600" />
+                <span>Dupla Confirmação do Administrador (Etapa 2 de 2)</span>
+              </div>
+              <p className="text-xs text-amber-800">
+                Confirmar lançamento das batidas de <strong>{selectedFuncionario?.nome}</strong>{' '}
+                para o dia <strong>{form.data.split('-').reverse().join('/')}</strong>? Esta ação
+                ficará registrada na auditoria com seu usuário ({currentUserEmail || 'admin'}).
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+                >
+                  {submitting ? (
+                    <span>Gravando na Auditoria...</span>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Confirmar e Gravar Ciclo</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmStep(false)}
+                  disabled={submitting}
+                  className="px-3 py-2 bg-white border border-slate-300 text-slate-700 text-xs font-medium rounded-xl hover:bg-slate-50 transition-colors"
+                >
+                  Voltar / Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!confirmStep && (
+            <button
+              type="submit"
+              disabled={submitting || !isAdmin}
+              className="w-full sm:w-auto px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+            >
+              {!isAdmin ? (
+                <span>Apenas Administradores Podem Salvar</span>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Salvar Batidas do Dia (Requer Confirmação)</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </form>
     </div>

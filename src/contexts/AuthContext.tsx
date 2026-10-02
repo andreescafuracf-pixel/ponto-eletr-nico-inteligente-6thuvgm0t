@@ -7,6 +7,8 @@ import { drainOfflineQueue } from '@/services/pontoService'
 interface AuthContextType {
   user: RecordModel | null
   token: string
+  role: 'admin' | 'usuario'
+  isAdmin: boolean
   isAuthenticated: boolean
   isLoading: boolean
   isOnline: boolean
@@ -76,6 +78,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const userEmail = (user?.email || '').toLowerCase()
+  const rawRole = (user as any)?.role
+  // A user is admin if role is explicitly 'admin' or if email matches demo admin andre_scafuracf@hotmail.com
+  const isAdmin = rawRole === 'admin' || userEmail === 'andre_scafuracf@hotmail.com'
+  const role: 'admin' | 'usuario' = isAdmin ? 'admin' : 'usuario'
+
   const login = async (email: string, pass: string) => {
     await pb.collection('users').authWithPassword(email, pass)
     setUser(pb.authStore.record)
@@ -93,6 +101,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         user,
         token,
+        role,
+        isAdmin,
         isAuthenticated: !!token && !!user,
         isLoading,
         isOnline,

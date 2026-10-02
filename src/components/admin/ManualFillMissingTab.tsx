@@ -21,6 +21,7 @@ import {
 interface ManualFillMissingTabProps {
   funcionarios: Funcionario[]
   currentUserEmail: string
+  isAdmin?: boolean
   initialFuncionarioId?: string
   initialDate?: string
   onSuccess: (date: string, funcionarioId: string) => void
@@ -40,6 +41,7 @@ interface SlotState {
 export function ManualFillMissingTab({
   funcionarios,
   currentUserEmail,
+  isAdmin = true,
   initialFuncionarioId,
   initialDate,
   onSuccess,
@@ -180,10 +182,16 @@ export function ManualFillMissingTab({
     return { valid: true }
   }
 
-  // Handle saving a single missing slot
+  // Handle saving a single missing slot WITH DOUBLE CONFIRMATION FOR ADMIN
   const handleSaveSingleSlot = async (tipo: PontoTipo) => {
     setGeneralError(null)
     setGeneralSuccess(null)
+
+    if (!isAdmin) {
+      setGeneralError('Apenas administradores podem lançar batidas de ponto manuais.')
+      return
+    }
+
     const timeVal = slots[tipo].time.trim()
     const justVal = slots[tipo].justificativa.trim() || batchJustificativa.trim()
 
@@ -213,6 +221,15 @@ export function ManualFillMissingTab({
         ...prev,
         [tipo]: { ...prev[tipo], error: check.error },
       }))
+      return
+    }
+
+    // Step 2 double confirmation for single slot
+    const meta = getTipoMeta(tipo)
+    const confirmed = window.confirm(
+      `Confirmar gravação do horário de ${meta.label} (${timeVal}) no dia ${selectedDate.split('-').reverse().join('/')}? Esta ação ficará registrada na auditoria.`,
+    )
+    if (!confirmed) {
       return
     }
 
@@ -257,10 +274,15 @@ export function ManualFillMissingTab({
     }
   }
 
-  // Handle saving ALL filled missing slots at once
+  // Handle saving ALL filled missing slots at once WITH DOUBLE CONFIRMATION FOR ADMIN
   const handleSaveAllFilledSlots = async () => {
     setGeneralError(null)
     setGeneralSuccess(null)
+
+    if (!isAdmin) {
+      setGeneralError('Apenas administradores podem lançar batidas de ponto manuais.')
+      return
+    }
 
     // Gather filled missing slots
     const toSave: { tipo: PontoTipo; hora: string; justificativa: string }[] = []
@@ -287,6 +309,14 @@ export function ManualFillMissingTab({
 
     if (toSave.length === 0) {
       setGeneralError('Preencha ao menos um dos horários em branco antes de salvar todos.')
+      return
+    }
+
+    // Step 2 double confirmation prompt:
+    const confirmed = window.confirm(
+      `Confirmar lançamento de ${toSave.length} horário(s) no dia ${selectedDate.split('-').reverse().join('/')}? Esta ação ficará registrada na auditoria.`,
+    )
+    if (!confirmed) {
       return
     }
 
@@ -398,6 +428,15 @@ export function ManualFillMissingTab({
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
+      {!isAdmin && (
+        <div className="p-3.5 bg-slate-100 border border-slate-300 text-slate-800 rounded-xl flex items-center gap-2.5 text-xs">
+          <AlertCircle className="w-4 h-4 text-slate-600 flex-shrink-0" />
+          <span>
+            <strong>Acesso restrito:</strong> Apenas administradores podem preencher horários em
+            branco. O formulário está em modo somente leitura.
+          </span>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
         <div>
@@ -656,7 +695,6 @@ export function ManualFillMissingTab({
                       placeholder="--:--"
                     />
                   </div>
-
                   <div className="space-y-1">
                     <label className="block text-[11px] font-semibold text-slate-700">
                       Justificativa *
@@ -682,26 +720,26 @@ export function ManualFillMissingTab({
                       className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none"
                     />
                   </div>
-
                   {slotState.error && (
                     <div className="p-2 bg-rose-50 border border-rose-200 text-rose-800 text-[11px] rounded-lg flex items-center gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
                       <span>{slotState.error}</span>
                     </div>
                   )}
-
                   <button
                     type="button"
                     onClick={() => handleSaveSingleSlot(slot.tipo)}
-                    disabled={isSaving || !slotState.time}
-                    className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40"
+                    disabled={isSaving || !isAdmin}
+                    className="w-full py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs transition-transform active:scale-95 disabled:opacity-50"
                   >
-                    {isSaving && savingSlot === slot.tipo ? (
+                    {isSaving ? (
                       <span>Salvando...</span>
+                    ) : !isAdmin ? (
+                      <span>Apenas Admin</span>
                     ) : (
                       <>
-                        <PlusCircle className="w-3.5 h-3.5" />
-                        <span>Lançar {slot.title}</span>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Salvar {slot.title}</span>
                       </>
                     )}
                   </button>
@@ -724,22 +762,23 @@ export function ManualFillMissingTab({
               salvar todas as batidas simultaneamente.
             </span>
           </div>
-
           <button
             type="button"
             onClick={handleSaveAllFilledSlots}
-            disabled={savingSlot !== null}
-            className="w-full sm:w-auto px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+            disabled={savingSlot !== null || missingTypes.length === 0 || !isAdmin}
+            className="px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
           >
             {savingSlot === 'all' ? (
-              <span>Salvando todos...</span>
+              <span>Salvando todos os horários...</span>
+            ) : !isAdmin ? (
+              <span>Apenas Administradores Podem Salvar</span>
             ) : (
               <>
-                <CheckCircle2 className="w-4 h-4 text-teal-400" />
-                <span>Salvar Horários Faltantes Preenchidos</span>
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Salvar Todos os Horários Preenchidos (Confirmação)</span>
               </>
             )}
-          </button>
+          </button>{' '}
         </div>
       )}
     </div>

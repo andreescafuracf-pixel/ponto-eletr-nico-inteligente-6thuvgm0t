@@ -52,10 +52,13 @@ export interface PendingClockIn {
   created_at: number
 }
 
+export type UserRole = 'admin' | 'usuario'
+
 export interface SystemUser {
   id: string
   email: string
   name?: string
+  role?: UserRole
   verified: boolean
   created: string
   updated?: string
