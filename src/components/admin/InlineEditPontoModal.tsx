@@ -1,0 +1,391 @@
+import React, { useState, useEffect } from 'react'
+import type { PontoLog, PontoTipo } from '@/types/ponto'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog'
+import { extractTimeHHMM, getTipoMeta } from '@/lib/pontoCalculo'
+import { Clock, AlertCircle, Trash2, Check, FileText, Calendar } from 'lucide-react'
+
+export interface InlineEditTarget {
+  day: number
+  dateStr: string // YYYY-MM-DD
+  dayOfWeekName: string
+  isWeekend: boolean
+  tipo: PontoTipo
+  tipoLabel: string
+  existingLog: PontoLog | null
+  currentTime: string // HH:MM or empty
+  existingJustificativa?: string
+  // Sister logs for the day (to validate chronology against)
+  entradaTime?: string | null
+  pausaInicioTime?: string | null
+  pausaFimTime?: string | null
+  saidaTime?: string | null
+}
+
+interface InlineEditPontoModalProps {
+  open: boolean
+  target: InlineEditTarget | null
+  funcionarioNome: string
+  currentUserEmail: string
+  onClose: () => void
+  onSave: (params: {
+    tipo: PontoTipo
+    dateStr: string
+    newTime: string
+    justificativa: string
+    existingLogId?: string
+  }) => Promise<void>
+  onDelete: (existingLogId: string, justificativa: string) => Promise<void>
+}
+
+function timeToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((v) => parseInt(v, 10))
+  return (h || 0) * 60 + (m || 0)
+}
+
+export function InlineEditPontoModal({
+  open,
+  target,
+  funcionarioNome,
+  currentUserEmail,
+  onClose,
+  onSave,
+  onDelete,
+}: InlineEditPontoModalProps) {
+  const [time, setTime] = useState('')
+  const [justificativa, setJustificativa] = useState('')
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [confirmDeleteMode, setConfirmDeleteMode] = useState(false)
+
+  useEffect(() => {
+    if (target) {
+      setTime(target.currentTime || '')
+      setJustificativa(target.existingJustificativa || '')
+      setErrorMessage(null)
+      setConfirmDeleteMode(false)
+    }
+  }, [target, open])
+
+  if (!target) return null
+
+  const formattedDate = target.dateStr.split('-').reverse().join('/')
+  const meta = getTipoMeta(target.tipo)
+  const hasExisting = !!target.existingLog
+
+  const validateChronology = (newTimeStr: string): { valid: boolean; error?: string } => {
+    const targetMin = timeToMinutes(newTimeStr)
+    const order: { tipo: PontoTipo; label: string; time?: string | null }[] = [
+      {
+        tipo: 'entrada',
+        label: 'Entrada',
+        time: target.tipo === 'entrada' ? newTimeStr : target.entradaTime,
+      },
+      {
+        tipo: 'pausa_inicio',
+        label: 'Saída Intervalo',
+        time: target.tipo === 'pausa_inicio' ? newTimeStr : target.pausaInicioTime,
+      },
+      {
+        tipo: 'pausa_fim',
+        label: 'Retorno Intervalo',
+        time: target.tipo === 'pausa_fim' ? newTimeStr : target.pausaFimTime,
+      },
+      {
+        tipo: 'saida',
+        label: 'Saída',
+        time: target.tipo === 'saida' ? newTimeStr : target.saidaTime,
+      },
+    ]
+
+    const targetIdx = order.findIndex((o) => o.tipo === target.tipo)
+
+    // Check preceding items
+    for (let i = 0; i < targetIdx; i++) {
+      const prior = order[i]
+      if (prior.time) {
+        const priorMin = timeToMinutes(prior.time)
+        if (targetMin <= priorMin) {
+          return {
+            valid: false,
+            error: `Incoerência cronológica: ${target.tipoLabel} (${newTimeStr}) não pode ser igual ou anterior a ${prior.label} (${prior.time}).`,
+          }
+        }
+      }
+    }
+
+    // Check subsequent items
+    for (let i = targetIdx + 1; i < order.length; i++) {
+      const post = order[i]
+      if (post.time) {
+        const postMin = timeToMinutes(post.time)
+        if (targetMin >= postMin) {
+          return {
+            valid: false,
+            error: `Incoerência cronológica: ${target.tipoLabel} (${newTimeStr}) não pode ser igual ou posterior a ${post.label} (${post.time}).`,
+          }
+        }
+      }
+    }
+
+    return { valid: true }
+  }
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setErrorMessage(null)
+
+    const trimmedTime = time.trim()
+    const trimmedJustif = justificativa.trim()
+
+    if (!trimmedTime) {
+      setErrorMessage('Informe o horário ou utilize a opção "Remover Batida" para limpar.')
+      return
+    }
+
+    // Validate HH:MM format
+    if (!/^\d{2}:\d{2}$/.test(trimmedTime)) {
+      setErrorMessage('Formato de horário inválido. Utilize HH:MM.')
+      return
+    }
+
+    if (!trimmedJustif) {
+      setErrorMessage('A observação / justificativa é obrigatória para qualquer alteração manual.')
+      return
+    }
+
+    if (trimmedJustif.length < 3) {
+      setErrorMessage('A justificativa deve conter pelo menos 3 caracteres.')
+      return
+    }
+
+    const check = validateChronology(trimmedTime)
+    if (!check.valid) {
+      setErrorMessage(check.error || 'Horário inconsistente com as demais batidas do dia.')
+      return
+    }
+
+    setSaving(true)
+    try {
+      await onSave({
+        tipo: target.tipo,
+        dateStr: target.dateStr,
+        newTime: trimmedTime,
+        justificativa: trimmedJustif,
+        existingLogId: target.existingLog?.id,
+      })
+      onClose()
+    } catch (err: any) {
+      console.error('Erro ao salvar batida inline:', err)
+      setErrorMessage(err.message || 'Falha ao salvar horário. Verifique sua conexão e permissões.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!target.existingLog) return
+
+    const trimmedJustif = justificativa.trim()
+    if (!trimmedJustif) {
+      setErrorMessage('A justificativa é obrigatória para remover/limpar esta batida de ponto.')
+      return
+    }
+
+    setIsDeleting(true)
+    setErrorMessage(null)
+    try {
+      await onDelete(target.existingLog.id, trimmedJustif)
+      onClose()
+    } catch (err: any) {
+      console.error('Erro ao excluir batida inline:', err)
+      setErrorMessage(err.message || 'Falha ao excluir batida.')
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
+      <DialogContent className="sm:max-w-[460px] p-0 overflow-hidden bg-white border border-slate-200 shadow-xl rounded-2xl">
+        {/* Header styling */}
+        <div className="p-5 bg-gradient-to-br from-slate-900 to-slate-800 text-white">
+          <DialogHeader className="text-left space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-400/20 text-teal-300 border border-teal-400/30">
+                <Clock className="w-3 h-3 text-teal-400" />
+                {target.tipoLabel}
+              </span>
+              <span className="text-xs text-slate-400 flex items-center gap-1 font-mono">
+                <Calendar className="w-3.5 h-3.5" />
+                {formattedDate} ({target.dayOfWeekName})
+              </span>
+            </div>
+            <DialogTitle className="text-base font-bold text-white tracking-tight mt-1">
+              {hasExisting ? 'Editar Batida de Ponto' : 'Lançar Novo Horário'}
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-300 line-clamp-1">
+              Colaborador: <strong className="text-white">{funcionarioNome}</strong>
+            </DialogDescription>
+          </DialogHeader>
+        </div>
+
+        <form onSubmit={handleSave} className="p-5 space-y-4">
+          {errorMessage && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-start gap-2 animate-in fade-in">
+              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+              <div className="leading-relaxed">{errorMessage}</div>
+            </div>
+          )}
+
+          {target.isWeekend && (
+            <div className="p-2.5 bg-amber-50/70 border border-amber-200 text-amber-800 text-[11px] rounded-xl flex items-center gap-2">
+              <span className="font-semibold">Atenção:</span>
+              <span>
+                Este dia é fim de semana (Repouso). O lançamento será gravado com a justificativa
+                informada.
+              </span>
+            </div>
+          )}
+
+          {/* Time Input */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700 flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-teal-600" />
+                <span>Horário da Batida *</span>
+              </span>
+              {hasExisting && (
+                <span className="text-[11px] text-slate-400">
+                  Atual: <strong className="font-mono text-slate-700">{target.currentTime}</strong>
+                </span>
+              )}
+            </label>
+            <input
+              type="time"
+              value={time}
+              onChange={(e) => {
+                setTime(e.target.value)
+                setErrorMessage(null)
+              }}
+              className="w-full px-3.5 py-2.5 text-base font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-900"
+              placeholder="--:--"
+              autoFocus
+            />
+          </div>
+
+          {/* Justificativa Input */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700 flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-teal-600" />
+                <span>Observação / Justificativa Obrigatória *</span>
+              </span>
+              <span className="text-[10px] text-rose-600 font-bold uppercase">Obrigatório</span>
+            </label>
+            <textarea
+              rows={3}
+              value={justificativa}
+              onChange={(e) => {
+                setJustificativa(e.target.value)
+                setErrorMessage(null)
+              }}
+              placeholder="Explique o motivo do ajuste ou criação deste horário (ex: Colaborador esqueceu de registrar; Falha de energia; Ajuste autorizado pelo RH; etc.)"
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-900"
+              required
+            />
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span>
+                Registrado por:{' '}
+                <strong className="font-mono text-slate-600">{currentUserEmail || 'admin'}</strong>
+              </span>
+              <span>
+                Origem: <strong className="text-teal-700">Manual (*)</strong>
+              </span>
+            </div>
+          </div>
+
+          {/* Confirm delete prompt inside modal */}
+          {confirmDeleteMode && hasExisting && (
+            <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl space-y-2 animate-in fade-in">
+              <p className="text-xs text-rose-800 font-semibold">
+                Deseja realmente remover esta batida e deixá-la em branco?
+              </p>
+              <p className="text-[11px] text-rose-600">
+                A justificativa acima será arquivada no histórico de auditoria.
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  disabled={isDeleting}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isDeleting ? 'Removendo...' : 'Sim, remover batida'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteMode(false)}
+                  disabled={isDeleting}
+                  className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 transition-colors"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Action buttons */}
+          <DialogFooter className="pt-2 border-t border-slate-100 flex-row sm:justify-between items-center gap-2">
+            <div>
+              {hasExisting && !confirmDeleteMode && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteMode(true)}
+                  disabled={saving || isDeleting}
+                  className="text-xs text-rose-600 hover:text-rose-700 font-semibold flex items-center gap-1 hover:underline p-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remover batida (limpar)</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={saving || isDeleting}
+                className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={saving || isDeleting}
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
+              >
+                {saving ? (
+                  <span>Salvando...</span>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Salvar Horário</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

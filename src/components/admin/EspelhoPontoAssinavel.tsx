@@ -1,11 +1,13 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import pb from '@/lib/pocketbase/client'
-import type { Funcionario, PontoLog, TotemDevice } from '@/types/ponto'
+import { useAuth } from '@/contexts/AuthContext'
+import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
 import {
   calculateDailyWorkHours,
   formatMinutes,
   extractTimeHHMM,
   parseDateMs,
+  getTipoMeta,
 } from '@/lib/pontoCalculo'
 import { fetchTotems } from '@/services/pontoService'
 import {
@@ -21,7 +23,13 @@ import {
   Clock,
   Briefcase,
   Monitor,
+  Edit2,
+  Plus,
 } from 'lucide-react'
+import {
+  InlineEditPontoModal,
+  type InlineEditTarget,
+} from '@/components/admin/InlineEditPontoModal'
 
 interface EspelhoPontoProps {
   initialFuncionarioId?: string
@@ -36,10 +44,22 @@ interface DayRowData {
   isWeekend: boolean
   isToday: boolean
   isPast: boolean
-  entrada: { time: string; manual: boolean; totem?: string; justif?: string } | null
-  pausaInicio: { time: string; manual: boolean; totem?: string; justif?: string } | null
-  pausaFim: { time: string; manual: boolean; totem?: string; justif?: string } | null
-  saida: { time: string; manual: boolean; totem?: string; justif?: string } | null
+  entrada: { time: string; manual: boolean; totem?: string; justif?: string; log?: PontoLog } | null
+  pausaInicio: {
+    time: string
+    manual: boolean
+    totem?: string
+    justif?: string
+    log?: PontoLog
+  } | null
+  pausaFim: {
+    time: string
+    manual: boolean
+    totem?: string
+    justif?: string
+    log?: PontoLog
+  } | null
+  saida: { time: string; manual: boolean; totem?: string; justif?: string; log?: PontoLog } | null
   totalWorkedFormatted: string
   totalPauseFormatted: string
   totalWorkedMinutes: number
@@ -77,10 +97,19 @@ export function EspelhoPontoAssinavel({
     initialFuncionarioId || '',
   )
 
+  const { user } = useAuth()
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
   const [totems, setTotems] = useState<TotemDevice[]>([])
   const [logs, setLogs] = useState<PontoLog[]>([])
   const [loading, setLoading] = useState(false)
+  const [feedbackMessage, setFeedbackMessage] = useState<{
+    type: 'success' | 'error'
+    text: string
+  } | null>(null)
+
+  // Inline edit modal state
+  const [editingTarget, setEditingTarget] = useState<InlineEditTarget | null>(null)
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false)
 
   // Map of device ID to friendly device name
   const totemNameMap = useMemo(() => {
@@ -211,9 +240,9 @@ export function EspelhoPontoAssinavel({
           manual: isManual,
           totem,
           justif: log.justificativa,
+          log,
         }
       }
-
       rows.push({
         day,
         dateStr,
@@ -274,8 +303,132 @@ export function EspelhoPontoAssinavel({
     window.print()
   }
 
+  // Open inline edit modal for a slot
+  const handleOpenInlineEdit = (
+    row: DayRowData,
+    tipo: PontoTipo,
+    tipoLabel: string,
+    existingEntry: { time: string; manual: boolean; justif?: string; log?: PontoLog } | null,
+  ) => {
+    setFeedbackMessage(null)
+    const target: InlineEditTarget = {
+      day: row.day,
+      dateStr: row.dateStr,
+      dayOfWeekName: row.dayOfWeekName,
+      isWeekend: row.isWeekend,
+      tipo,
+      tipoLabel,
+      existingLog: existingEntry?.log || null,
+      currentTime: existingEntry?.time || '',
+      existingJustificativa: existingEntry?.justif || '',
+      entradaTime: tipo === 'entrada' ? null : row.entrada?.time || null,
+      pausaInicioTime: tipo === 'pausa_inicio' ? null : row.pausaInicio?.time || null,
+      pausaFimTime: tipo === 'pausa_fim' ? null : row.pausaFim?.time || null,
+      saidaTime: tipo === 'saida' ? null : row.saida?.time || null,
+    }
+    setEditingTarget(target)
+    setIsEditModalOpen(true)
+  }
+
+  // Save inline edit (create or update)
+  const handleSaveInlineEdit = async (params: {
+    tipo: PontoTipo
+    dateStr: string
+    newTime: string
+    justificativa: string
+    existingLogId?: string
+  }) => {
+    if (!selectedFuncionarioId) return
+    const adminEmail = (user && (user.email || (user as any).username)) || 'admin'
+    const combinedDateTime = `${params.dateStr} ${params.newTime}:00`
+
+    if (params.existingLogId) {
+      // Update existing record
+      const updated = await pb.collection('ponto_logs').update<PontoLog>(params.existingLogId, {
+        data_hora_servidor: combinedDateTime,
+        data_hora_cliente: combinedDateTime,
+        tipo_entrada: 'Manual',
+        tipo: params.tipo,
+        origem_registro: 'manual',
+        justificativa: params.justificativa,
+        registrado_por: adminEmail,
+      })
+
+      // Immediate local state update for zero latency
+      setLogs((prev) => prev.map((l) => (l.id === updated.id ? updated : l)))
+    } else {
+      // Create new record
+      const localId = `manual-inline-${selectedFuncionarioId}-${params.dateStr}-${params.tipo}-${Date.now()}`
+      const created = await pb.collection('ponto_logs').create<PontoLog>({
+        funcionario_id: selectedFuncionarioId,
+        data_hora_servidor: combinedDateTime,
+        data_hora_cliente: combinedDateTime,
+        tipo_entrada: 'Manual',
+        tipo: params.tipo,
+        dispositivo_origem: 'painel-admin-espelho-inline',
+        geolocalizacao: 'Edição Inline Espelho de Ponto',
+        sincronizado: true,
+        local_id: localId,
+        origem_registro: 'manual',
+        justificativa: params.justificativa,
+        registrado_por: adminEmail,
+      })
+
+      setLogs((prev) => [...prev, created])
+    }
+
+    const meta = getTipoMeta(params.tipo)
+    setFeedbackMessage({
+      type: 'success',
+      text: `Horário de ${meta.label} (${params.newTime}) atualizado com sucesso no dia ${params.dateStr.split('-').reverse().join('/')}.`,
+    })
+
+    // Sync in background to guarantee freshness
+    fetchMonthLogs()
+  }
+
+  // Delete inline edit
+  const handleDeleteInlineEdit = async (existingLogId: string, _justificativa: string) => {
+    await pb.collection('ponto_logs').delete(existingLogId)
+
+    // Immediate local state update
+    setLogs((prev) => prev.filter((l) => l.id !== existingLogId))
+    setFeedbackMessage({
+      type: 'success',
+      text: 'Batida de ponto removida com sucesso. Célula retornou para em branco (—).',
+    })
+
+    fetchMonthLogs()
+  }
+
   return (
     <div className="space-y-6">
+      {/* Feedback Alert if any */}
+      {feedbackMessage && (
+        <div
+          className={`no-print p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+            feedbackMessage.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedbackMessage.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+            )}
+            <span className="font-medium">{feedbackMessage.text}</span>
+          </div>
+          <button
+            onClick={() => setFeedbackMessage(null)}
+            className="text-[11px] font-semibold hover:underline px-2 py-0.5"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       {/* Non-printable Control Toolbar */}
       <div className="no-print bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap gap-4 items-center justify-between">
         <div className="flex flex-wrap items-center gap-3">
@@ -345,6 +498,22 @@ export function EspelhoPontoAssinavel({
 
       {/* Printable Sheet Container */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 md:p-8 print:p-0 print:border-none print:shadow-none text-slate-900">
+        {/* Non-printable inline edit instructions hint */}
+        <div className="no-print mb-4 p-3 bg-teal-50/70 border border-teal-200 rounded-xl flex items-center justify-between text-xs text-teal-900">
+          <div className="flex items-center gap-2">
+            <span className="p-1 rounded-md bg-teal-600 text-white">
+              <Edit2 className="w-3.5 h-3.5" />
+            </span>
+            <span>
+              <strong>Edição rápida na folha:</strong> Clique em qualquer horário (preenchido ou em
+              branco) para alterar, adicionar batida ou limpar com justificativa auditada.
+            </span>
+          </div>
+          <span className="text-[11px] text-teal-700 font-medium">
+            Recálculo automático imediato
+          </span>
+        </div>
+
         {/* Folha Header */}
         <div className="border-b-2 border-slate-900 pb-4 mb-5">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -458,10 +627,20 @@ export function EspelhoPontoAssinavel({
                     </td>
 
                     {/* Entrada */}
-                    <td className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums">
+                    <td
+                      onClick={() => handleOpenInlineEdit(row, 'entrada', 'Entrada', row.entrada)}
+                      className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums cursor-pointer hover:bg-teal-50/80 transition-colors group relative print:cursor-default print:hover:bg-transparent"
+                      title={
+                        row.entrada
+                          ? `Clique para editar Entrada (${row.entrada.time})${row.entrada.justif ? ` • Justificativa: ${row.entrada.justif}` : ''}`
+                          : 'Clique para lançar Entrada deste dia'
+                      }
+                    >
                       {row.entrada ? (
                         <span className="inline-flex items-center gap-1">
-                          <span className="font-semibold text-slate-900">{row.entrada.time}</span>
+                          <span className="font-semibold text-slate-900 group-hover:text-teal-700">
+                            {row.entrada.time}
+                          </span>
                           {row.entrada.manual && (
                             <span
                               className="text-[10px] font-black text-amber-600 print:text-black cursor-help"
@@ -472,21 +651,43 @@ export function EspelhoPontoAssinavel({
                           )}
                         </span>
                       ) : isWeekend ? (
-                        <span className="text-slate-300 font-sans text-[10px]">—</span>
+                        <span className="text-slate-300 font-sans text-[10px] group-hover:text-teal-600 group-hover:font-bold">
+                          —
+                        </span>
                       ) : isFalta ? (
-                        <span className="text-rose-600 font-bold text-[10px] print:text-black uppercase">
+                        <span className="text-rose-600 font-bold text-[10px] print:text-black uppercase group-hover:text-rose-700">
                           FALTA
                         </span>
                       ) : (
-                        <span className="text-slate-300 font-sans text-[10px]">—</span>
+                        <span className="text-slate-300 font-sans text-[10px] group-hover:text-teal-600 group-hover:font-bold">
+                          —
+                        </span>
                       )}
+                      <span className="no-print hidden group-hover:inline-block absolute right-1 top-1/2 -translate-y-1/2 text-teal-600 opacity-60">
+                        <Edit2 className="w-2.5 h-2.5" />
+                      </span>
                     </td>
 
                     {/* Saída Intervalo (Pausa Início) */}
-                    <td className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums">
+                    <td
+                      onClick={() =>
+                        handleOpenInlineEdit(
+                          row,
+                          'pausa_inicio',
+                          'Saída Intervalo',
+                          row.pausaInicio,
+                        )
+                      }
+                      className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums cursor-pointer hover:bg-teal-50/80 transition-colors group relative print:cursor-default print:hover:bg-transparent"
+                      title={
+                        row.pausaInicio
+                          ? `Clique para editar Saída Intervalo (${row.pausaInicio.time})${row.pausaInicio.justif ? ` • Justificativa: ${row.pausaInicio.justif}` : ''}`
+                          : 'Clique para lançar Saída Intervalo deste dia'
+                      }
+                    >
                       {row.pausaInicio ? (
                         <span className="inline-flex items-center gap-1">
-                          <span className="font-semibold text-slate-900">
+                          <span className="font-semibold text-slate-900 group-hover:text-teal-700">
                             {row.pausaInicio.time}
                           </span>
                           {row.pausaInicio.manual && (
@@ -499,15 +700,32 @@ export function EspelhoPontoAssinavel({
                           )}
                         </span>
                       ) : (
-                        <span className="text-slate-300 font-sans text-[10px]">—</span>
+                        <span className="text-slate-300 font-sans text-[10px] group-hover:text-teal-600 group-hover:font-bold">
+                          —
+                        </span>
                       )}
+                      <span className="no-print hidden group-hover:inline-block absolute right-1 top-1/2 -translate-y-1/2 text-teal-600 opacity-60">
+                        <Edit2 className="w-2.5 h-2.5" />
+                      </span>
                     </td>
 
                     {/* Retorno Intervalo (Pausa Fim) */}
-                    <td className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums">
+                    <td
+                      onClick={() =>
+                        handleOpenInlineEdit(row, 'pausa_fim', 'Retorno Intervalo', row.pausaFim)
+                      }
+                      className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums cursor-pointer hover:bg-teal-50/80 transition-colors group relative print:cursor-default print:hover:bg-transparent"
+                      title={
+                        row.pausaFim
+                          ? `Clique para editar Retorno Intervalo (${row.pausaFim.time})${row.pausaFim.justif ? ` • Justificativa: ${row.pausaFim.justif}` : ''}`
+                          : 'Clique para lançar Retorno Intervalo deste dia'
+                      }
+                    >
                       {row.pausaFim ? (
                         <span className="inline-flex items-center gap-1">
-                          <span className="font-semibold text-slate-900">{row.pausaFim.time}</span>
+                          <span className="font-semibold text-slate-900 group-hover:text-teal-700">
+                            {row.pausaFim.time}
+                          </span>
                           {row.pausaFim.manual && (
                             <span
                               className="text-[10px] font-black text-amber-600 print:text-black cursor-help"
@@ -518,15 +736,30 @@ export function EspelhoPontoAssinavel({
                           )}
                         </span>
                       ) : (
-                        <span className="text-slate-300 font-sans text-[10px]">—</span>
+                        <span className="text-slate-300 font-sans text-[10px] group-hover:text-teal-600 group-hover:font-bold">
+                          —
+                        </span>
                       )}
+                      <span className="no-print hidden group-hover:inline-block absolute right-1 top-1/2 -translate-y-1/2 text-teal-600 opacity-60">
+                        <Edit2 className="w-2.5 h-2.5" />
+                      </span>
                     </td>
 
                     {/* Saída */}
-                    <td className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums">
+                    <td
+                      onClick={() => handleOpenInlineEdit(row, 'saida', 'Saída', row.saida)}
+                      className="py-1.5 px-2.5 border-r border-slate-300 text-center font-mono tabular-nums cursor-pointer hover:bg-teal-50/80 transition-colors group relative print:cursor-default print:hover:bg-transparent"
+                      title={
+                        row.saida
+                          ? `Clique para editar Saída (${row.saida.time})${row.saida.justif ? ` • Justificativa: ${row.saida.justif}` : ''}`
+                          : 'Clique para lançar Saída deste dia'
+                      }
+                    >
                       {row.saida ? (
                         <span className="inline-flex items-center gap-1">
-                          <span className="font-semibold text-slate-900">{row.saida.time}</span>
+                          <span className="font-semibold text-slate-900 group-hover:text-teal-700">
+                            {row.saida.time}
+                          </span>
                           {row.saida.manual && (
                             <span
                               className="text-[10px] font-black text-amber-600 print:text-black cursor-help"
@@ -537,8 +770,13 @@ export function EspelhoPontoAssinavel({
                           )}
                         </span>
                       ) : (
-                        <span className="text-slate-300 font-sans text-[10px]">—</span>
+                        <span className="text-slate-300 font-sans text-[10px] group-hover:text-teal-600 group-hover:font-bold">
+                          —
+                        </span>
                       )}
+                      <span className="no-print hidden group-hover:inline-block absolute right-1 top-1/2 -translate-y-1/2 text-teal-600 opacity-60">
+                        <Edit2 className="w-2.5 h-2.5" />
+                      </span>
                     </td>
 
                     {/* Total do Dia */}
@@ -668,6 +906,20 @@ export function EspelhoPontoAssinavel({
           </div>
         </div>
       </div>
+
+      {/* Inline Edit Modal */}
+      <InlineEditPontoModal
+        open={isEditModalOpen}
+        target={editingTarget}
+        funcionarioNome={selectedFuncionario?.nome || 'Colaborador'}
+        currentUserEmail={(user && (user.email || (user as any).username)) || 'admin'}
+        onClose={() => {
+          setIsEditModalOpen(false)
+          setEditingTarget(null)
+        }}
+        onSave={handleSaveInlineEdit}
+        onDelete={handleDeleteInlineEdit}
+      />
     </div>
   )
 }
