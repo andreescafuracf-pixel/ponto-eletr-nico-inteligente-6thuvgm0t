@@ -92,6 +92,7 @@ export default function Index() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState('')
+  const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user')
 
   // State machine for liveness & matching
   const [instruction, setInstruction] = useState<'position' | 'blink' | 'processing'>('position')
@@ -174,70 +175,83 @@ export default function Index() {
   }, [])
 
   // Start Camera Stream with robust constraints and error detection
-  const startCamera = useCallback(async () => {
-    setCameraError('')
+  const startCamera = useCallback(
+    async (preferredFacingMode?: 'user' | 'environment') => {
+      setCameraError('')
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Seu navegador não suporta captura de vídeo ou esta página não está em HTTPS.')
-      setCameraActive(false)
-      return
-    }
-
-    try {
-      if (videoRef.current?.srcObject) {
-        const oldStream = videoRef.current.srcObject as MediaStream
-        oldStream.getTracks().forEach((t) => t.stop())
-        videoRef.current.srcObject = null
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError(
+          'Seu navegador não suporta captura de vídeo ou esta página não está em HTTPS.',
+        )
+        setCameraActive(false)
+        return
       }
 
-      let stream: MediaStream | null = null
+      const facing = preferredFacingMode || cameraFacingMode
+
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            facingMode: 'user',
-          },
-          audio: false,
-        })
-      } catch {
-        // Fallback constraint
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false,
-        })
-      }
+        if (videoRef.current?.srcObject) {
+          const oldStream = videoRef.current.srcObject as MediaStream
+          oldStream.getTracks().forEach((t) => t.stop())
+          videoRef.current.srcObject = null
+        }
 
-      if (videoRef.current && stream) {
-        videoRef.current.srcObject = stream
-        videoRef.current.onloadedmetadata = () => {
-          videoRef.current?.play().catch(console.warn)
-          setCameraActive(true)
+        let stream: MediaStream | null = null
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              facingMode: facing,
+            },
+            audio: false,
+          })
+        } catch {
+          // Fallback constraint
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          })
         }
-        // Fallback if onloadedmetadata was already fired
-        if (videoRef.current.readyState >= 1) {
-          videoRef.current.play().catch(console.warn)
-          setCameraActive(true)
+
+        if (videoRef.current && stream) {
+          videoRef.current.srcObject = stream
+          videoRef.current.onloadedmetadata = () => {
+            videoRef.current?.play().catch(console.warn)
+            setCameraActive(true)
+          }
+          // Fallback if onloadedmetadata was already fired
+          if (videoRef.current.readyState >= 1) {
+            videoRef.current.play().catch(console.warn)
+            setCameraActive(true)
+          }
         }
+      } catch (err: any) {
+        console.error('Falha ao acessar câmera no Totem:', err)
+        let msg = 'Não foi possível acessar a câmera do totem.'
+        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+          msg =
+            'Permissão de câmera negada. Permita o acesso à câmera nas configurações do seu navegador.'
+        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+          msg = 'Nenhuma câmera conectada foi encontrada neste dispositivo.'
+        } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
+          msg =
+            'A câmera já está sendo usada por outra aba ou aplicativo. Feche outras abas e recarregue.'
+        } else if (err.name === 'OverconstrainedError') {
+          msg = 'Configuração de vídeo incompatível com o hardware.'
+        }
+        setCameraError(msg)
+        setCameraActive(false)
       }
-    } catch (err: any) {
-      console.error('Falha ao acessar câmera no Totem:', err)
-      let msg = 'Não foi possível acessar a câmera do totem.'
-      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        msg =
-          'Permissão de câmera negada. Permita o acesso à câmera nas configurações do seu navegador.'
-      } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        msg = 'Nenhuma câmera conectada foi encontrada neste dispositivo.'
-      } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-        msg =
-          'A câmera já está sendo usada por outra aba ou aplicativo. Feche outras abas e recarregue.'
-      } else if (err.name === 'OverconstrainedError') {
-        msg = 'Configuração de vídeo incompatível com o hardware.'
-      }
-      setCameraError(msg)
-      setCameraActive(false)
-    }
-  }, [])
+    },
+    [cameraFacingMode],
+  )
+
+  const toggleCameraFacingMode = useCallback(() => {
+    const nextMode = cameraFacingMode === 'user' ? 'environment' : 'user'
+    setCameraFacingMode(nextMode)
+    startCamera(nextMode)
+  }, [cameraFacingMode, startCamera])
 
   // Stop camera and clear timers on unmount or tab hide
   useEffect(() => {
@@ -557,120 +571,268 @@ export default function Index() {
     }
   }, [mode, cameraActive, funcionarios, handlePontoSuccess, handlePontoFailure])
 
-  // QR Code scanning loop (in QR Mode)
+  // Process decoded QR with comprehensive matching and retrocompatibility
+  const processDecodedQr = useCallback(
+    async (decodedString: string) => {
+      if (processingLockRef.current || !decodedString) return
+      const cleanRaw = decodedString.trim()
+      if (!cleanRaw) return
+
+      processingLockRef.current = true
+      setQrDetected(true)
+
+      // 1. Direct match in local memory funcionarios list
+      let matched: Funcionario | undefined = funcionarios.find(
+        (f) => f.ativo && f.qr_code && f.qr_code.trim() === cleanRaw,
+      )
+
+      // 2. Case-insensitive match in local memory
+      const cleanUpper = cleanRaw.toUpperCase()
+      if (!matched) {
+        matched = funcionarios.find(
+          (f) =>
+            f.ativo &&
+            ((f.qr_code && f.qr_code.trim().toUpperCase() === cleanUpper) ||
+              (f.matricula && f.matricula.trim().toUpperCase() === cleanUpper) ||
+              (f.id && f.id.trim() === cleanRaw)),
+        )
+      }
+
+      // 3. JSON payload parser (e.g. { matricula: "...", id: "...", hash: "..." })
+      if (!matched && cleanRaw.startsWith('{') && cleanRaw.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(cleanRaw)
+          const candidates = [
+            parsed.qr_code,
+            parsed.qrCode,
+            parsed.matricula,
+            parsed.id,
+            parsed.funcionario_id,
+            parsed.hash,
+            parsed.codigo,
+          ]
+            .filter(Boolean)
+            .map((v) => String(v).trim().toUpperCase())
+
+          for (const cand of candidates) {
+            matched = funcionarios.find(
+              (f) =>
+                f.ativo &&
+                ((f.qr_code && f.qr_code.trim().toUpperCase() === cand) ||
+                  (f.matricula && f.matricula.trim().toUpperCase() === cand) ||
+                  (f.id && f.id.trim().toUpperCase() === cand)),
+            )
+            if (matched) break
+          }
+        } catch {
+          // ignore non-json
+        }
+      }
+
+      // 4. Prefix strip (e.g. "PONTO:emp-101", "EMP:101", "CRACHA:...")
+      if (!matched) {
+        const colonIdx = cleanRaw.indexOf(':')
+        if (colonIdx > 0 && colonIdx < 12) {
+          const subValue = cleanRaw.substring(colonIdx + 1).trim()
+          const subUpper = subValue.toUpperCase()
+          matched = funcionarios.find(
+            (f) =>
+              f.ativo &&
+              ((f.qr_code && f.qr_code.trim().toUpperCase() === subUpper) ||
+                (f.matricula && f.matricula.trim().toUpperCase() === subUpper) ||
+                (f.id && f.id.trim() === subValue)),
+          )
+        }
+      }
+
+      // 5. Query PocketBase backend directly if not found in loaded memory
+      if (!matched) {
+        try {
+          const safeFilter = `qr_code = "${cleanRaw.replace(/"/g, '\\"')}" || matricula = "${cleanRaw.replace(/"/g, '\\"')}" || id = "${cleanRaw.replace(/"/g, '\\"')}"`
+          const remoteRec = await pb
+            .collection('funcionarios')
+            .getFirstListItem<Funcionario>(safeFilter)
+          if (remoteRec) {
+            matched = remoteRec
+          }
+        } catch {
+          // not found in remote
+        }
+      }
+
+      // 6. Substring containment fallback (only if code length >= 6)
+      if (!matched && cleanUpper.length >= 6) {
+        matched = funcionarios.find(
+          (f) =>
+            f.ativo &&
+            ((f.qr_code &&
+              (cleanUpper.includes(f.qr_code.trim().toUpperCase()) ||
+                f.qr_code.trim().toUpperCase().includes(cleanUpper))) ||
+              (f.matricula &&
+                (cleanUpper.includes(f.matricula.trim().toUpperCase()) ||
+                  f.matricula.trim().toUpperCase().includes(cleanUpper)))),
+        )
+      }
+
+      if (matched) {
+        if (!matched.ativo) {
+          handlePontoFailure(
+            `Funcionário "${matched.nome}" está desativado no sistema. Procure o RH.`,
+          )
+          return
+        }
+        await handlePontoSuccess(matched, 'QR')
+      } else {
+        // Check if an inactive employee matches
+        const inactive = funcionarios.find(
+          (f) =>
+            !f.ativo &&
+            ((f.qr_code && f.qr_code.trim().toUpperCase() === cleanUpper) ||
+              (f.matricula && f.matricula.trim().toUpperCase() === cleanUpper)),
+        )
+
+        if (inactive) {
+          handlePontoFailure(
+            `Crachá de "${inactive.nome}" reconhecido, mas o colaborador está INATIVO no sistema.`,
+          )
+        } else {
+          handlePontoFailure(
+            `Crachá lido (${cleanRaw.length > 25 ? cleanRaw.slice(0, 22) + '...' : cleanRaw}) não cadastrado no sistema. Verifique com o RH.`,
+          )
+        }
+      }
+    },
+    [funcionarios, handlePontoSuccess, handlePontoFailure],
+  )
+
+  // QR Code scanning loop (in QR Mode) with multi-scale, ROI and contrast binarization
   useEffect(() => {
     if (mode !== 'qr' || !cameraActive) return
 
     let isRunning = true
-    let html5QrScannerInstance: any = null
+    let scanTimeoutId: ReturnType<typeof setTimeout> | null = null
 
-    // We can use an off-screen canvas to extract video frame and decode via html5-qrcode
-    const scanInterval = setInterval(async () => {
-      // Controlled kiosk: only scan when operator started a session
+    // Ensure jsQR decoder library is loaded
+    initQrScanner().catch(console.warn)
+
+    const scanFrame = async () => {
+      if (!isRunning) return
+
+      // Controlled kiosk: only scan when operator started a session and camera is actively delivering frames
       if (
-        !isRunning ||
         !isScanningActiveRef.current ||
         processingLockRef.current ||
         !videoRef.current ||
         videoRef.current.readyState < 2
       ) {
+        if (isRunning) {
+          scanTimeoutId = setTimeout(scanFrame, 100)
+        }
         return
       }
 
       try {
         const v = videoRef.current
         const canvas = canvasRef.current || document.createElement('canvas')
-        canvas.width = v.videoWidth || 640
-        canvas.height = v.videoHeight || 480
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        const jsQR = typeof window !== 'undefined' ? (window as any).jsQR : null
 
-        ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+        if (ctx && jsQR && v.videoWidth > 0 && v.videoHeight > 0) {
+          const vw = v.videoWidth
+          const vh = v.videoHeight
+          let decodedPayload: string | null = null
 
-        if (window.Html5Qrcode && !html5QrScannerInstance) {
-          try {
-            html5QrScannerInstance = new window.Html5Qrcode('qr-hidden-canvas-target')
-          } catch {
-            /* intentionally ignored */
-          }
-        }
+          // PASS 1: Central Region of Interest (ROI) with high resolution (75% central square)
+          const roiSize = Math.min(vw, vh) * 0.75
+          const roiX = (vw - roiSize) / 2
+          const roiY = (vh - roiSize) / 2
 
-        // 1. Primary: jsQR scanning on canvas pixel data
-        if (window.jsQR) {
-          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-          const qrCodeResult = window.jsQR(imgData.data, imgData.width, imgData.height, {
+          canvas.width = 480
+          canvas.height = 480
+          ctx.drawImage(v, roiX, roiY, roiSize, roiSize, 0, 0, 480, 480)
+
+          const roiData = ctx.getImageData(0, 0, 480, 480)
+          let qrCodeResult = jsQR(roiData.data, roiData.width, roiData.height, {
             inversionAttempts: 'attemptBoth',
           })
-          if (qrCodeResult && qrCodeResult.data) {
-            processDecodedQr(qrCodeResult.data)
+
+          if (qrCodeResult && qrCodeResult.data && qrCodeResult.data.trim()) {
+            decodedPayload = qrCodeResult.data.trim()
+          }
+
+          // PASS 2: Full frame scan if ROI didn't catch (user holds badge off-center)
+          if (!decodedPayload) {
+            const fullW = Math.min(vw, 640)
+            const fullH = Math.round((fullW / vw) * vh)
+            canvas.width = fullW
+            canvas.height = fullH
+            ctx.drawImage(v, 0, 0, fullW, fullH)
+
+            const fullData = ctx.getImageData(0, 0, fullW, fullH)
+            qrCodeResult = jsQR(fullData.data, fullData.width, fullData.height, {
+              inversionAttempts: 'attemptBoth',
+            })
+
+            if (qrCodeResult && qrCodeResult.data && qrCodeResult.data.trim()) {
+              decodedPayload = qrCodeResult.data.trim()
+            }
+          }
+
+          // PASS 3: Contrast / Binarization pass (for glossy badges or harsh glare)
+          if (!decodedPayload) {
+            const binarized = ctx.getImageData(0, 0, canvas.width, canvas.height)
+            const d = binarized.data
+            for (let i = 0; i < d.length; i += 4) {
+              const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
+              const val = lum > 128 ? 255 : 0
+              d[i] = val
+              d[i + 1] = val
+              d[i + 2] = val
+            }
+            qrCodeResult = jsQR(binarized.data, binarized.width, binarized.height, {
+              inversionAttempts: 'attemptBoth',
+            })
+            if (qrCodeResult && qrCodeResult.data && qrCodeResult.data.trim()) {
+              decodedPayload = qrCodeResult.data.trim()
+            }
+          }
+
+          // PASS 4: Secondary browser BarcodeDetector fallback if jsQR failed
+          if (!decodedPayload && 'BarcodeDetector' in window) {
+            try {
+              const barcodeDetector = new (window as any).BarcodeDetector({
+                formats: ['qr_code'],
+              })
+              const barcodes = await barcodeDetector.detect(canvas)
+              if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+                decodedPayload = String(barcodes[0].rawValue).trim()
+              }
+            } catch {
+              /* ignore BarcodeDetector error */
+            }
+          }
+
+          if (decodedPayload && isScanningActiveRef.current && !processingLockRef.current) {
+            processDecodedQr(decodedPayload)
             return
           }
         }
-
-        // 2. Secondary: native BarcodeDetector if available
-        if ('BarcodeDetector' in window) {
-          try {
-            const barcodeDetector = new (window as any).BarcodeDetector({
-              formats: ['qr_code', 'code_128', 'ean_13'],
-            })
-            const barcodes = await barcodeDetector.detect(canvas)
-            if (barcodes && barcodes.length > 0) {
-              const rawValue = barcodes[0].rawValue
-              processDecodedQr(rawValue)
-              return
-            }
-          } catch {
-            /* intentionally ignored */
-          }
-        }
       } catch (err) {
-        // ignore scan errors
+        // silent drop on frame glitch
       }
-    }, 300)
+
+      if (isRunning) {
+        scanTimeoutId = setTimeout(scanFrame, 100)
+      }
+    }
+
+    scanTimeoutId = setTimeout(scanFrame, 150)
 
     return () => {
       isRunning = false
-      clearInterval(scanInterval)
+      if (scanTimeoutId) clearTimeout(scanTimeoutId)
     }
-  }, [mode, cameraActive])
-
-  // Process decoded QR
-  const processDecodedQr = useCallback(
-    async (decodedString: string) => {
-      if (processingLockRef.current) return
-      processingLockRef.current = true
-      setQrDetected(true)
-
-      const cleanCode = decodedString.trim()
-      // Look up in loaded funcionarios
-      let matched = funcionarios.find((f) => f.qr_code === cleanCode)
-
-      if (!matched) {
-        // Fetch from PocketBase
-        try {
-          const remoteRec = await pb
-            .collection('funcionarios')
-            .getFirstListItem<Funcionario>(`qr_code = "${cleanCode}"`)
-          matched = remoteRec
-        } catch {
-          /* intentionally ignored */
-        }
-      }
-
-      if (matched) {
-        if (!matched.ativo) {
-          handlePontoFailure(`Funcionário "${matched.nome}" está desativado no sistema.`)
-          return
-        }
-        await handlePontoSuccess(matched, 'QR')
-      } else {
-        handlePontoFailure(
-          `Crachá (${cleanCode}) não encontrado no cadastro. Verifique se o QR foi impresso corretamente.`,
-        )
-      }
-    },
-    [funcionarios, handlePontoSuccess, handlePontoFailure],
-  )
+  }, [mode, cameraActive, processDecodedQr])
 
   // Simulation fallback button for testing QR with sample badge
   const simulateSampleQr = (sampleCode: string) => {
@@ -835,6 +997,21 @@ export default function Index() {
             <QrCode className="w-4 h-4" />
             <span>QR Code</span>
           </button>
+          <button
+            type="button"
+            onClick={toggleCameraFacingMode}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-all border-l border-slate-700/60 ml-1"
+            title={
+              cameraFacingMode === 'user'
+                ? 'Alternar para câmera traseira'
+                : 'Alternar para câmera frontal'
+            }
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {cameraFacingMode === 'user' ? 'Câm. Traseira' : 'Câm. Frontal'}
+            </span>
+          </button>
         </div>
 
         {/* Live Video Feed */}
@@ -844,7 +1021,9 @@ export default function Index() {
             autoPlay
             playsInline
             muted
-            className="w-full h-full object-cover transform -scale-x-100"
+            className={`w-full h-full object-cover ${
+              cameraFacingMode === 'user' ? 'transform -scale-x-100' : ''
+            }`}
           />
 
           {/* Camera Permission / Error Overlay */}
@@ -856,7 +1035,7 @@ export default function Index() {
                   'Câmera não iniciada. Toque no botão abaixo para conceder permissão.'}
               </p>
               <button
-                onClick={startCamera}
+                onClick={() => startCamera()}
                 className="mt-4 px-4 py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center gap-2 shadow-lg btn-hover-scale"
               >
                 <RefreshCw className="w-4 h-4" />

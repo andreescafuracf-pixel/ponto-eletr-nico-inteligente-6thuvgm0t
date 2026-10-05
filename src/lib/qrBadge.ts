@@ -11,26 +11,44 @@ declare global {
 
 let qriousLoadingPromise: Promise<boolean> | null = null
 
+const QRIOUS_CDNS = [
+  'https://cdn.jsdelivr.net/npm/qrious@4.0.2/dist/qrious.min.js',
+  'https://unpkg.com/qrious@4.0.2/dist/qrious.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js',
+]
+
 export async function initQrious(): Promise<boolean> {
   if (typeof window !== 'undefined' && window.QRious) return true
   if (qriousLoadingPromise) return qriousLoadingPromise
 
-  qriousLoadingPromise = new Promise((resolve) => {
-    if (window.QRious) {
-      resolve(true)
-      return
+  qriousLoadingPromise = (async () => {
+    if (window.QRious) return true
+
+    for (const cdnUrl of QRIOUS_CDNS) {
+      const loaded = await new Promise<boolean>((resolve) => {
+        if (window.QRious) {
+          resolve(true)
+          return
+        }
+        const script = document.createElement('script')
+        script.src = cdnUrl
+        script.async = true
+        script.onload = () => {
+          if (window.QRious) resolve(true)
+          else resolve(false)
+        }
+        script.onerror = () => resolve(false)
+        document.head.appendChild(script)
+      })
+
+      if (loaded || window.QRious) {
+        return true
+      }
     }
 
-    const script = document.createElement('script')
-    script.src = 'https://cdn.jsdelivr.net/npm/qrious@4.0.2/dist/qrious.min.js'
-    script.async = true
-    script.onload = () => resolve(true)
-    script.onerror = () => {
-      console.warn('Falha ao carregar QRious CDN')
-      resolve(false)
-    }
-    document.head.appendChild(script)
-  })
+    console.warn('Falha ao carregar QRious em todas as CDNs.')
+    return false
+  })()
 
   return qriousLoadingPromise
 }
@@ -82,62 +100,15 @@ export function generateQrCanvas(
   canvas.width = size
   canvas.height = size
 
-  // Background
+  // Clean background while QRious script prepares
   ctx.fillStyle = '#FFFFFF'
   ctx.fillRect(0, 0, size, size)
 
-  const modules = 25
-  const cellSize = Math.floor((size - 24) / modules)
-  const offset = Math.floor((size - cellSize * modules) / 2)
-
-  let hash = 0
-  for (let i = 0; i < text.length; i++) {
-    hash = (hash << 5) - hash + text.charCodeAt(i)
-    hash |= 0
-  }
-
-  ctx.fillStyle = '#0F172A'
-
-  const drawFinder = (x: number, y: number) => {
-    ctx.fillRect(offset + x * cellSize, offset + y * cellSize, 7 * cellSize, 7 * cellSize)
-    ctx.fillStyle = '#FFFFFF'
-    ctx.fillRect(
-      offset + (x + 1) * cellSize,
-      offset + (y + 1) * cellSize,
-      5 * cellSize,
-      5 * cellSize,
-    )
-    ctx.fillStyle = '#0F172A'
-    ctx.fillRect(
-      offset + (x + 2) * cellSize,
-      offset + (y + 2) * cellSize,
-      3 * cellSize,
-      3 * cellSize,
-    )
-  }
-
-  drawFinder(0, 0)
-  drawFinder(modules - 7, 0)
-  drawFinder(0, modules - 7)
-
-  for (let r = 0; r < modules; r++) {
-    for (let c = 0; c < modules; c++) {
-      const isTopLeft = r < 8 && c < 8
-      const isTopRight = r < 8 && c >= modules - 8
-      const isBottomLeft = r >= modules - 8 && c < 8
-      if (isTopLeft || isTopRight || isBottomLeft) continue
-
-      const bitVal = Math.abs(Math.sin((r * 31 + c * 17) * 45.12 + hash))
-      if (bitVal > 0.48) {
-        ctx.fillRect(offset + c * cellSize, offset + r * cellSize, cellSize, cellSize)
-      }
-    }
-  }
-
-  for (let i = 8; i < modules - 8; i += 2) {
-    ctx.fillRect(offset + i * cellSize, offset + 6 * cellSize, cellSize, cellSize)
-    ctx.fillRect(offset + 6 * cellSize, offset + i * cellSize, cellSize, cellSize)
-  }
+  // Draw loading placeholder
+  ctx.fillStyle = '#64748B'
+  ctx.font = '12px sans-serif'
+  ctx.textAlign = 'center'
+  ctx.fillText('Gerando QR Code...', size / 2, size / 2)
 }
 
 export function downloadBadgePng(
