@@ -1,6 +1,16 @@
 import pb from '@/lib/pocketbase/client'
 import type { Funcionario, PontoLog, PendingClockIn, TotemDevice } from '@/types/ponto'
 import { addPendingClockIn, getPendingClockIns, removePendingClockIn } from '@/lib/offlineQueue'
+import { parseEmbedding } from '@/lib/faceEngine'
+
+export function normalizeFuncionarioEmbedding(func: Funcionario): Funcionario {
+  if (!func) return func
+  const parsed = parseEmbedding(func.embedding)
+  return {
+    ...func,
+    embedding: parsed,
+  }
+}
 
 export function getDeviceOrigin(): string {
   if (typeof window === 'undefined') return 'web-totem-01'
@@ -70,7 +80,7 @@ export async function fetchFuncionariosAtivos(): Promise<Funcionario[]> {
       filter: 'ativo = true',
       sort: 'nome',
     })
-    return records
+    return records.map(normalizeFuncionarioEmbedding)
   } catch (err) {
     console.error('Erro ao buscar funcionários:', err)
     return []
@@ -81,7 +91,7 @@ export async function fetchAllFuncionarios(): Promise<Funcionario[]> {
   const records = await pb.collection('funcionarios').getFullList<Funcionario>({
     sort: 'nome',
   })
-  return records
+  return records.map(normalizeFuncionarioEmbedding)
 }
 
 export async function registrarPontoDirect(payload: {

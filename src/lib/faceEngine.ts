@@ -76,20 +76,72 @@ export function calculateEyeAspectRatio(eye: Array<{ x: number; y: number }>): n
 }
 
 /**
- * Cosine similarity between two vectors.
- * If either vector is 1536-long, it will be truncated to 128.
+ * Normalizes an embedding that may arrive as a JSON string, array, or object.
+ * Parses strings, ensures numeric values, and can truncate trailing padding zeros
+ * beyond standard 128 dimensions or preserve as needed.
  */
-export function cosineSimilarity(vecA: number[], vecB: number[]): number {
-  if (!vecA || !vecB || !vecA.length || !vecB.length) return 0
-  const len = Math.min(vecA.length, vecB.length, 128)
+export function parseEmbedding(vec: unknown): number[] {
+  if (!vec) return []
+
+  let rawArray: unknown[] = []
+
+  if (Array.isArray(vec)) {
+    rawArray = vec
+  } else if (typeof vec === 'string') {
+    const trimmed = vec.trim()
+    if (!trimmed || trimmed === '[]' || trimmed === '{}') return []
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) {
+        rawArray = parsed
+      } else if (parsed && typeof parsed === 'object') {
+        rawArray = Object.values(parsed)
+      }
+    } catch {
+      // If it's a comma-separated list like "0.1, -0.2, ..."
+      if (trimmed.includes(',')) {
+        rawArray = trimmed
+          .replace(/[[\]]/g, '')
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean)
+      }
+    }
+  } else if (typeof vec === 'object') {
+    rawArray = Object.values(vec as Record<string, unknown>)
+  }
+
+  // Filter non-numeric and parse float
+  const numeric: number[] = []
+  for (let i = 0; i < rawArray.length; i++) {
+    const num = Number(rawArray[i])
+    numeric.push(Number.isFinite(num) ? num : 0)
+  }
+
+  // If vector is padded (e.g. 1536 dims padded with zeros after 128 dims),
+  // we can keep the 128 core dims if the rest are all zeroes, or keep up to 128
+  // when comparing with face-api.
+  return numeric
+}
+
+/**
+ * Cosine similarity between two vectors.
+ * If either vector is 1536-long with trailing zero-padding, it is evaluated on the 128 descriptor dimensions.
+ */
+export function cosineSimilarity(vecA: number[] | unknown, vecB: number[] | unknown): number {
+  const normAArr = Array.isArray(vecA) ? (vecA as number[]) : parseEmbedding(vecA)
+  const normBArr = Array.isArray(vecB) ? (vecB as number[]) : parseEmbedding(vecB)
+
+  if (!normAArr.length || !normBArr.length) return 0
+  const len = Math.min(normAArr.length, normBArr.length, 128)
   if (len < 16) return 0
 
   let dotProduct = 0
   let normA = 0
   let normB = 0
   for (let i = 0; i < len; i++) {
-    const a = vecA[i] || 0
-    const b = vecB[i] || 0
+    const a = normAArr[i] || 0
+    const b = normBArr[i] || 0
     dotProduct += a * b
     normA += a * a
     normB += b * b
@@ -99,14 +151,17 @@ export function cosineSimilarity(vecA: number[], vecB: number[]): number {
 }
 
 /**
- * Checks if a stored embedding is a valid, non-zero biometric descriptor
+ * Checks if a stored embedding is a valid, non-zero biometric descriptor.
+ * Accepts arrays or JSON strings, handles up to 1536 dims (evaluating core 128 dims).
  */
-export function isValidEmbedding(vec?: number[] | null): boolean {
-  if (!vec || !Array.isArray(vec) || vec.length < 16) return false
-  const checkLen = Math.min(vec.length, 128)
+export function isValidEmbedding(vec?: unknown): boolean {
+  if (!vec) return false
+  const arr = Array.isArray(vec) ? (vec as number[]) : parseEmbedding(vec)
+  if (!arr || arr.length < 16) return false
+  const checkLen = Math.min(arr.length, 128)
   let sumSq = 0
   for (let i = 0; i < checkLen; i++) {
-    const val = vec[i] || 0
+    const val = arr[i] || 0
     sumSq += val * val
   }
   return sumSq > 0.001

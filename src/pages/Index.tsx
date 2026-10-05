@@ -9,6 +9,7 @@ import {
   detectFaceAndDescriptor,
   cosineSimilarity,
   isValidEmbedding,
+  parseEmbedding,
 } from '@/lib/faceEngine'
 import { initQrScanner } from '@/lib/qrEngine'
 import { initQrious } from '@/lib/qrBadge'
@@ -98,6 +99,9 @@ export default function Index() {
   const [instruction, setInstruction] = useState<'position' | 'blink' | 'processing'>('position')
   const [faceCentered, setFaceCentered] = useState(false)
   const [qrDetected, setQrDetected] = useState(false)
+
+  // Track dynamic on-demand descriptors extracted from foto_referencia
+  const photoDescriptorsRef = useRef<Map<string, number[]>>(new Map())
 
   // Result overlay
   const [successInfo, setSuccessInfo] = useState<{
@@ -515,13 +519,97 @@ export default function Index() {
               processingLockRef.current = true
 
               const currentEmbedding = detection.descriptor
-              const employeesWithBio = funcionarios.filter(
+
+              // 1. Initial check with currently loaded active employees
+              let currentList = funcionarios.map((f) => ({
+                ...f,
+                embedding: parseEmbedding(f.embedding),
+              }))
+
+              let employeesWithBio = currentList.filter(
                 (f) => f.ativo && isValidEmbedding(f.embedding),
               )
 
+              // 2. Fallback: If no employees with valid embedding in local memory, re-fetch from backend
+              // to pick up newly registered employees or updated descriptors without page reload
+              if (employeesWithBio.length === 0) {
+                try {
+                  const freshList = await fetchFuncionariosAtivos()
+                  currentList = freshList.map((f) => ({
+                    ...f,
+                    embedding: parseEmbedding(f.embedding),
+                  }))
+                  setFuncionarios(currentList)
+                  employeesWithBio = currentList.filter(
+                    (f) => f.ativo && isValidEmbedding(f.embedding),
+                  )
+                } catch (refreshErr) {
+                  console.warn('Erro ao atualizar lista de funcionários no Totem:', refreshErr)
+                }
+              }
+
+              // 3. Optional on-demand descriptor from foto_referencia for employees with photo but empty embedding
+              const employeesWithPhotoOnly = currentList.filter(
+                (f) => f.ativo && !isValidEmbedding(f.embedding) && f.foto_referencia,
+              )
+              if (employeesWithPhotoOnly.length > 0 && typeof window !== 'undefined') {
+                for (const emp of employeesWithPhotoOnly) {
+                  if (photoDescriptorsRef.current.has(emp.id)) {
+                    const cachedDesc = photoDescriptorsRef.current.get(emp.id)!
+                    employeesWithBio.push({
+                      ...emp,
+                      embedding: cachedDesc,
+                    })
+                    continue
+                  }
+
+                  try {
+                    const imgUrl = pb.files.getURL(emp, emp.foto_referencia!)
+                    const offscreenImg = new Image()
+                    offscreenImg.crossOrigin = 'anonymous'
+                    const loadedPromise = new Promise<boolean>((resolve) => {
+                      offscreenImg.onload = () => resolve(true)
+                      offscreenImg.onerror = () => resolve(false)
+                    })
+                    offscreenImg.src = imgUrl
+                    const loaded = await loadedPromise
+                    if (loaded) {
+                      const photoCanvas = document.createElement('canvas')
+                      photoCanvas.width = offscreenImg.naturalWidth || 300
+                      photoCanvas.height = offscreenImg.naturalHeight || 300
+                      const pCtx = photoCanvas.getContext('2d')
+                      if (pCtx) {
+                        pCtx.drawImage(offscreenImg, 0, 0)
+                        const photoDet = await detectFaceAndDescriptor(photoCanvas)
+                        if (photoDet && photoDet.descriptor && photoDet.descriptor.length) {
+                          photoDescriptorsRef.current.set(emp.id, photoDet.descriptor)
+                          employeesWithBio.push({
+                            ...emp,
+                            embedding: photoDet.descriptor,
+                          })
+                        }
+                      }
+                    }
+                  } catch (photoDescErr) {
+                    console.warn(
+                      'Não foi possível gerar descriptor sob demanda para',
+                      emp.nome,
+                      photoDescErr,
+                    )
+                  }
+                }
+              }
+
+              // 4. Diagnostic error messages according to system state
+              const totalAtivos = currentList.filter((f) => f.ativo).length
+              if (totalAtivos === 0) {
+                handlePontoFailure('Nenhum funcionário ativo cadastrado no sistema.')
+                return
+              }
+
               if (employeesWithBio.length === 0) {
                 handlePontoFailure(
-                  'Nenhum funcionário com biometria facial cadastrada na base. Utilize o QR Code ou cadastre a foto do colaborador.',
+                  `Existem ${totalAtivos} funcionários cadastrados, mas nenhum com biometria facial processada. Utilize o QR Code ou recadastre a foto do colaborador.`,
                 )
                 return
               }

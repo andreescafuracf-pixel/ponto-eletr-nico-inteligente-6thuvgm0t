@@ -75,11 +75,52 @@ routerAdd('POST', '/backend/v1/funcionarios/cadastrar', (e) => {
         else if (mimeType.includes('webp')) ext = 'webp'
 
         const fileName = 'foto_' + Date.now() + '.' + ext
-        const fileObj = $filesystem.fileFromBase64(parts[1], fileName)
-        record.set('foto_referencia', fileObj)
+
+        // Decode base64 to byte array in pure JS (safe in PocketBase JSVM / goja)
+        const b64Data = parts[1].replace(/[\r\n\s]/g, '')
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/='
+        const byteArray = new Uint8Array(Math.ceil(b64Data.length * 0.75))
+        let byteIndex = 0
+        let charIndex = 0
+
+        while (charIndex < b64Data.length) {
+          const c1 = b64Data.charAt(charIndex++)
+          const c2 = b64Data.charAt(charIndex++)
+          const c3 = b64Data.charAt(charIndex++)
+          const c4 = b64Data.charAt(charIndex++)
+
+          const enc1 = chars.indexOf(c1)
+          const enc2 = chars.indexOf(c2)
+          const enc3 = chars.indexOf(c3)
+          const enc4 = chars.indexOf(c4)
+
+          if (enc1 === -1 || enc2 === -1) break
+
+          const bits24 =
+            (enc1 << 18) |
+            (enc2 << 12) |
+            ((enc3 === -1 || enc3 === 64 ? 0 : enc3) << 6) |
+            (enc4 === -1 || enc4 === 64 ? 0 : enc4)
+
+          byteArray[byteIndex++] = (bits24 >> 16) & 0xff
+
+          if (enc3 !== -1 && enc3 !== 64) {
+            byteArray[byteIndex++] = (bits24 >> 8) & 0xff
+            if (enc4 !== -1 && enc4 !== 64) {
+              byteArray[byteIndex++] = bits24 & 0xff
+            }
+          }
+        }
+
+        const finalBytes = byteArray.subarray(0, byteIndex)
+        if (finalBytes.length > 0) {
+          const fileObj = $filesystem.fileFromBytes(finalBytes, fileName)
+          record.set('foto_referencia', fileObj)
+        }
       }
     } catch (photoErr) {
       // Photo parsing failed, proceed saving without blocking employee creation
+      console.warn('Erro ao processar foto_base64:', photoErr)
     }
   }
 
