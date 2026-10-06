@@ -3,6 +3,7 @@ import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
 import { getTipoMeta } from '@/lib/pontoCalculo'
+import { localToUTCISO, getLocalMonthUTCRange } from '@/lib/dateUtils'
 import { fetchTotems } from '@/services/pontoService'
 import {
   Printer,
@@ -132,15 +133,14 @@ export function EspelhoPontoAssinavel({
   const fetchMonthLogs = useCallback(async () => {
     setLoading(true)
     try {
-      const startStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01 00:00:00`
-      const lastDay = new Date(selectedYear, selectedMonth, 0).getDate()
-      const endStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')} 23:59:59`
+      const { start: startStr, end: endStr } = getLocalMonthUTCRange(selectedYear, selectedMonth)
 
       if (viewMode === 'lote') {
         // Fetch all logs in the month for all employees
         const records = await pb.collection('ponto_logs').getFullList<PontoLog>({
           filter: `data_hora_servidor >= "${startStr}" && data_hora_servidor <= "${endStr}"`,
           sort: 'data_hora_servidor',
+          requestKey: null,
         })
         setLogs(records)
       } else {
@@ -151,6 +151,7 @@ export function EspelhoPontoAssinavel({
         const records = await pb.collection('ponto_logs').getFullList<PontoLog>({
           filter: `funcionario_id = "${selectedFuncionarioId}" && data_hora_servidor >= "${startStr}" && data_hora_servidor <= "${endStr}"`,
           sort: 'data_hora_servidor',
+          requestKey: null,
         })
         setLogs(records)
       }
@@ -280,12 +281,12 @@ export function EspelhoPontoAssinavel({
   }) => {
     if (!selectedFuncionarioId) return
     const adminEmail = (user && (user.email || (user as any).username)) || 'admin'
-    const combinedDateTime = `${params.dateStr} ${params.newTime}:00`
+    const utcDateTime = localToUTCISO(params.dateStr, params.newTime)
 
     if (params.existingLogId) {
       const updated = await pb.collection('ponto_logs').update<PontoLog>(params.existingLogId, {
-        data_hora_servidor: combinedDateTime,
-        data_hora_cliente: combinedDateTime,
+        data_hora_servidor: utcDateTime,
+        data_hora_cliente: utcDateTime,
         tipo_entrada: 'Manual',
         tipo: params.tipo,
         origem_registro: 'manual',
@@ -298,8 +299,8 @@ export function EspelhoPontoAssinavel({
       const localId = `manual-inline-${selectedFuncionarioId}-${params.dateStr}-${params.tipo}-${Date.now()}`
       const created = await pb.collection('ponto_logs').create<PontoLog>({
         funcionario_id: selectedFuncionarioId,
-        data_hora_servidor: combinedDateTime,
-        data_hora_cliente: combinedDateTime,
+        data_hora_servidor: utcDateTime,
+        data_hora_cliente: utcDateTime,
         tipo_entrada: 'Manual',
         tipo: params.tipo,
         dispositivo_origem: 'painel-admin-espelho-inline',

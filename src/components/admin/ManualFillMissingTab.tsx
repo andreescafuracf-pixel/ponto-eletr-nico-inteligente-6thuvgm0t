@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import type { Funcionario, PontoLog, PontoTipo } from '@/types/ponto'
 import pb from '@/lib/pocketbase/client'
 import { extractTimeHHMM, getTipoMeta, calculateDailyWorkHours } from '@/lib/pontoCalculo'
+import { localToUTCISO, getLocalDayUTCRange, getTodayYMD } from '@/lib/dateUtils'
 import {
   UserCheck,
   CalendarDays,
@@ -46,7 +47,7 @@ export function ManualFillMissingTab({
   initialDate,
   onSuccess,
 }: ManualFillMissingTabProps) {
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = getTodayYMD()
 
   const [selectedFuncionarioId, setSelectedFuncionarioId] = useState<string>(
     initialFuncionarioId || funcionarios[0]?.id || '',
@@ -84,12 +85,12 @@ export function ManualFillMissingTab({
     setGeneralError(null)
 
     try {
-      const start = `${selectedDate} 00:00:00`
-      const end = `${selectedDate} 23:59:59`
+      const { start, end } = getLocalDayUTCRange(selectedDate)
 
       const res = await pb.collection('ponto_logs').getFullList<PontoLog>({
         filter: `funcionario_id = "${selectedFuncionarioId}" && data_hora_servidor >= "${start}" && data_hora_servidor <= "${end}"`,
         sort: 'data_hora_servidor',
+        requestKey: null,
       })
       setDayLogs(res)
     } catch (err: any) {
@@ -235,14 +236,14 @@ export function ManualFillMissingTab({
 
     setSavingSlot(tipo)
     const adminEmail = currentUserEmail || 'admin'
-    const combinedDateTime = `${selectedDate} ${timeVal}:00`
+    const utcDateTime = localToUTCISO(selectedDate, timeVal)
     const localId = `manual-missing-${selectedFuncionarioId}-${selectedDate}-${tipo}-${Date.now()}`
 
     try {
       await pb.collection('ponto_logs').create({
         funcionario_id: selectedFuncionarioId,
-        data_hora_servidor: combinedDateTime,
-        data_hora_cliente: combinedDateTime,
+        data_hora_servidor: utcDateTime,
+        data_hora_cliente: utcDateTime,
         tipo_entrada: 'Manual',
         tipo: tipo,
         dispositivo_origem: 'painel-admin-completar-branco',
@@ -325,13 +326,13 @@ export function ManualFillMissingTab({
 
     try {
       for (const item of toSave) {
-        const combinedDateTime = `${selectedDate} ${item.hora}:00`
+        const utcDateTime = localToUTCISO(selectedDate, item.hora)
         const localId = `manual-missing-batch-${selectedFuncionarioId}-${selectedDate}-${item.tipo}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
 
         await pb.collection('ponto_logs').create({
           funcionario_id: selectedFuncionarioId,
-          data_hora_servidor: combinedDateTime,
-          data_hora_cliente: combinedDateTime,
+          data_hora_servidor: utcDateTime,
+          data_hora_cliente: utcDateTime,
           tipo_entrada: 'Manual',
           tipo: item.tipo,
           dispositivo_origem: 'painel-admin-completar-branco',

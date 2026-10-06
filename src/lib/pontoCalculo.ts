@@ -1,10 +1,13 @@
 import type { PontoLog, PontoTipo } from '@/types/ponto'
+import { extractTimeHHMM, extractDateYMD, parseDateMs, getTodayYMD } from './dateUtils'
+
+export { extractTimeHHMM, extractDateYMD, parseDateMs, getTodayYMD }
 
 export interface DailySummary {
-  date: string // YYYY-MM-DD
+  date: string // YYYY-MM-DD (local)
   funcionarioId: string
-  firstEntry: string | null // HH:MM
-  lastExit: string | null // HH:MM
+  firstEntry: string | null // HH:MM (local)
+  lastExit: string | null // HH:MM (local)
   totalWorkedMinutes: number
   totalPauseMinutes: number
   totalWorkedFormatted: string // HH:MM
@@ -21,35 +24,6 @@ export function formatMinutes(totalMinutes: number): string {
   const hours = Math.floor(safeMinutes / 60)
   const minutes = safeMinutes % 60
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
-}
-
-/**
- * Extracts "HH:MM" string from ISO or date string
- */
-export function extractTimeHHMM(dateStr?: string | null): string | null {
-  if (!dateStr) return null
-  try {
-    const d = new Date(dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T') + 'Z')
-    if (isNaN(d.getTime())) {
-      // try fallback parse
-      const parts = dateStr.split(' ')
-      if (parts[1]) return parts[1].slice(0, 5)
-      return null
-    }
-    return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-  } catch {
-    return null
-  }
-}
-
-/**
- * Parses date string into timestamp ms
- */
-export function parseDateMs(dateStr?: string | null): number {
-  if (!dateStr) return 0
-  const normalized = dateStr.includes('T') ? dateStr : dateStr.replace(' ', 'T') + 'Z'
-  const ms = new Date(normalized).getTime()
-  return isNaN(ms) ? 0 : ms
 }
 
 /**
@@ -96,7 +70,9 @@ export function inferNextTipo(todayLogs: PontoLog[]): PontoTipo {
  *   - pausa_inicio stops worked interval, starts pause interval
  *   - pausa_fim stops pause interval, resumes worked interval
  *   - saida stops worked interval
- *   - If still open (ended in entrada or pausa_fim) without saida, calculate up to now
+ *   - Batches with same timestamp (zero interval) add 0 worked/pause ms.
+ *   - If still open and the day is today, only add elapsed time if nowMs > start and within reasonable bounds (e.g. <= 16h).
+ *   - Never compute negative durations or unbounded intervals.
  */
 export function calculateDailyWorkHours(logs: PontoLog[], nowMs = Date.now()): DailySummary {
   if (!logs || logs.length === 0) {
@@ -114,13 +90,14 @@ export function calculateDailyWorkHours(logs: PontoLog[], nowMs = Date.now()): D
     }
   }
 
-  // Sort ascending chronologically
+  // Sort ascending chronologically by UTC timestamp
   const sorted = [...logs].sort(
     (a, b) => parseDateMs(a.data_hora_servidor) - parseDateMs(b.data_hora_servidor),
   )
 
   const firstLog = sorted[0]
-  const dateStr = firstLog.data_hora_servidor ? firstLog.data_hora_servidor.split(' ')[0] : ''
+  // Extract local date key YYYY-MM-DD
+  const dateStr = extractDateYMD(firstLog.data_hora_servidor) || ''
   const funcionarioId = firstLog.funcionario_id
 
   let workedMs = 0
@@ -172,23 +149,31 @@ export function calculateDailyWorkHours(logs: PontoLog[], nowMs = Date.now()): D
 
   const isOpen = workStartTime !== null || pauseStartTime !== null
 
-  // If still open and the date is today, add elapsed time up to nowMs
-  const isToday =
-    dateStr === new Date().toISOString().slice(0, 10) ||
-    (firstLog.data_hora_servidor &&
-      new Date(firstLog.data_hora_servidor).toDateString() === new Date().toDateString())
+  // Check if this date is today in the local timezone (America/Sao_Paulo)
+  const todayLocal = getTodayYMD()
+  const isToday = dateStr === todayLocal
 
+  // If still open and the date is TODAY, we can calculate active duration up to nowMs.
+  // Note: if the date is in the past, an unclosed punch shouldn't run forever;
+  // it simply stops at the last recorded punch so we don't get astronomical numbers.
   if (isOpen && isToday) {
-    if (workStartTime !== null) {
-      workedMs += Math.max(0, nowMs - workStartTime)
+    if (workStartTime !== null && nowMs >= workStartTime) {
+      const elapsed = nowMs - workStartTime
+      // Cap at 16 hours to protect against abnormal system clocks
+      if (elapsed > 0 && elapsed < 16 * 3600 * 1000) {
+        workedMs += elapsed
+      }
     }
-    if (pauseStartTime !== null) {
-      pauseMs += Math.max(0, nowMs - pauseStartTime)
+    if (pauseStartTime !== null && nowMs >= pauseStartTime) {
+      const elapsed = nowMs - pauseStartTime
+      if (elapsed > 0 && elapsed < 16 * 3600 * 1000) {
+        pauseMs += elapsed
+      }
     }
   }
 
-  const totalWorkedMinutes = workedMs / (1000 * 60)
-  const totalPauseMinutes = pauseMs / (1000 * 60)
+  const totalWorkedMinutes = Math.max(0, workedMs / (1000 * 60))
+  const totalPauseMinutes = Math.max(0, pauseMs / (1000 * 60))
 
   return {
     date: dateStr,
@@ -205,14 +190,14 @@ export function calculateDailyWorkHours(logs: PontoLog[], nowMs = Date.now()): D
 }
 
 /**
- * Group an array of logs by funcionario and by day
+ * Group an array of logs by funcionario and by day using LOCAL date (America/Sao_Paulo)
  */
 export function groupLogsByDayAndFuncionario(logs: PontoLog[]): Map<string, DailySummary> {
   const map = new Map<string, PontoLog[]>()
 
   for (const log of logs) {
-    const date = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : 'sem-data'
-    const key = `${date}___${log.funcionario_id}`
+    const localDate = extractDateYMD(log.data_hora_servidor) || 'sem-data'
+    const key = `${localDate}___${log.funcionario_id}`
     const existing = map.get(key) || []
     existing.push(log)
     map.set(key, existing)

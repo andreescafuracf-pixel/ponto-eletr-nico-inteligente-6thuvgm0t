@@ -5,6 +5,8 @@ import {
   formatMinutes,
   extractTimeHHMM,
   parseDateMs,
+  extractDateYMD,
+  getTodayYMD,
 } from '@/lib/pontoCalculo'
 import { AlertCircle, Edit2, Lock } from 'lucide-react'
 
@@ -63,11 +65,11 @@ export function buildDaysDataForEmployee(
   totemNameMap: Map<string, string>,
 ): DayRowData[] {
   const totalDays = new Date(year, month, 0).getDate()
-  const todayYMD = new Date().toISOString().slice(0, 10)
+  const todayYMD = getTodayYMD()
 
   const logsByDay = new Map<string, PontoLog[]>()
   for (const log of employeeLogs) {
-    const dateKey = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+    const dateKey = extractDateYMD(log.data_hora_servidor) || ''
     if (dateKey) {
       const arr = logsByDay.get(dateKey) || []
       arr.push(log)

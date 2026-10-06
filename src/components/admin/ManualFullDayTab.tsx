@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Funcionario, PontoTipo } from '@/types/ponto'
 import pb from '@/lib/pocketbase/client'
+import { localToUTCISO, getTodayYMD } from '@/lib/dateUtils'
 import {
   CalendarDays,
   Clock,
@@ -36,7 +37,7 @@ export function ManualFullDayTab({
   isAdmin = true,
   onSuccess,
 }: ManualFullDayTabProps) {
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = getTodayYMD()
 
   const [form, setForm] = useState<FullDayFormState>({
     funcionarioId: funcionarios[0]?.id || '',
@@ -207,13 +208,13 @@ export function ManualFullDayTab({
       const createdRecords: string[] = []
 
       for (const item of itemsToSave) {
-        const combinedDateTime = `${form.data} ${item.hora}:00`
+        const utcDateTime = localToUTCISO(form.data, item.hora)
         const localId = `manual-full-${form.funcionarioId}-${form.data}-${item.tipo}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
 
         const record = await pb.collection('ponto_logs').create({
           funcionario_id: form.funcionarioId,
-          data_hora_servidor: combinedDateTime,
-          data_hora_cliente: combinedDateTime,
+          data_hora_servidor: utcDateTime,
+          data_hora_cliente: utcDateTime,
           tipo_entrada: 'Manual',
           tipo: item.tipo,
           dispositivo_origem: 'painel-admin-dia-completo',
