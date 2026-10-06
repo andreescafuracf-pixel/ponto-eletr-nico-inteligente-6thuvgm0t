@@ -1,27 +1,24 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
+import { useAuth } from '@/contexts/AuthContext'
 import { useRealtime } from '@/hooks/use-realtime'
 import type { Funcionario } from '@/types/ponto'
+import { fetchAllFuncionarios } from '@/services/pontoService'
 import { generateQrCanvas, downloadBadgePng, initQrious } from '@/lib/qrBadge'
 import {
   Users,
   Search,
   UserPlus,
-  MoreVertical,
-  QrCode,
   Download,
   Power,
   PowerOff,
-  Briefcase,
-  Building,
   Mail,
   Phone,
-  Calendar,
-  Clock,
   X,
-  CheckCircle2,
   AlertCircle,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react'
 
 // Color hash for consistent vibrant avatars
@@ -43,7 +40,10 @@ function getAvatarColor(name: string): string {
 }
 
 export default function Funcionarios() {
+  const { isAuthenticated, isLoading: authLoading, token } = useAuth()
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
+  const [loading, setLoading] = useState(true)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [selectedFunc, setSelectedFunc] = useState<Funcionario | null>(null)
   const [totalBatidasCount, setTotalBatidasCount] = useState<number>(0)
@@ -51,25 +51,49 @@ export default function Funcionarios() {
 
   const detailQrCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  const loadFuncionarios = async () => {
-    try {
-      const records = await pb.collection('funcionarios').getFullList<Funcionario>({
-        sort: 'nome',
-      })
-      setFuncionarios(records)
-    } catch (err) {
-      console.warn('Erro ao carregar funcionários:', err)
+  const loadFuncionarios = useCallback(async () => {
+    // Only fetch if authenticated or when token is present
+    if (!isAuthenticated && !token && !pb.authStore.isValid) {
+      return
     }
-  }
 
+    setLoading(true)
+    setErrorMessage(null)
+
+    try {
+      const records = await fetchAllFuncionarios()
+      setFuncionarios(records)
+    } catch (err: any) {
+      console.error('Erro ao carregar funcionários:', err)
+      setErrorMessage(
+        err?.message ||
+          'Não foi possível carregar os colaboradores. Verifique sua conexão ou sessão.',
+      )
+    } finally {
+      setLoading(false)
+    }
+  }, [isAuthenticated, token])
+
+  // Initialize QR library once
   useEffect(() => {
     initQrious().catch(console.warn)
-    loadFuncionarios()
   }, [])
+
+  // React to auth changes: only trigger when authentication is confirmed
+  useEffect(() => {
+    if (authLoading) return
+    if (isAuthenticated || token || pb.authStore.isValid) {
+      loadFuncionarios()
+    } else {
+      setLoading(false)
+    }
+  }, [isAuthenticated, authLoading, token, loadFuncionarios])
 
   // Realtime updates
   useRealtime<Funcionario>('funcionarios', () => {
-    loadFuncionarios()
+    if (isAuthenticated || pb.authStore.isValid) {
+      loadFuncionarios()
+    }
   })
 
   // Filtered list
@@ -181,9 +205,27 @@ export default function Funcionarios() {
 
         <div className="text-xs text-slate-500 font-medium">
           Total de colaboradores cadastrados:{' '}
-          <span className="font-bold text-slate-800">{funcionarios.length}</span>
+          <span className="font-bold text-slate-800">{loading ? '...' : funcionarios.length}</span>
         </div>
       </div>
+
+      {/* Error state with retry button */}
+      {errorMessage && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-rose-800 text-xs shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 flex-shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadFuncionarios()}
+            className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold flex items-center gap-1.5 shadow-sm transition-colors text-xs flex-shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Tentar Novamente</span>
+          </button>
+        </div>
+      )}
 
       {/* DESKTOP TABLE (>=768px) */}
       <div className="hidden md:block bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
@@ -200,10 +242,45 @@ export default function Funcionarios() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filteredFuncionarios.length === 0 ? (
+            {loading ? (
+              // Loading Skeleton (5 placeholder rows)
+              Array.from({ length: 5 }).map((_, i) => (
+                <tr key={`skeleton-${i}`} className="animate-pulse">
+                  <td className="py-3.5 px-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-full bg-slate-200" />
+                      <div className="space-y-1.5">
+                        <div className="w-32 h-3 bg-slate-200 rounded" />
+                        <div className="w-24 h-2.5 bg-slate-100 rounded" />
+                      </div>
+                    </div>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <div className="w-16 h-3 bg-slate-200 rounded" />
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <div className="w-20 h-5 bg-slate-100 rounded-full" />
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <div className="w-28 h-3 bg-slate-200 rounded" />
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <div className="w-20 h-3 bg-slate-100 rounded" />
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <div className="w-16 h-5 bg-slate-200 rounded-full" />
+                  </td>
+                  <td className="py-3.5 px-4 text-right">
+                    <div className="w-20 h-7 bg-slate-200 rounded-lg ml-auto" />
+                  </td>
+                </tr>
+              ))
+            ) : filteredFuncionarios.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-12 text-center text-slate-400">
-                  Nenhum funcionário encontrado.
+                  {errorMessage
+                    ? 'Erro ao carregar lista de funcionários.'
+                    : 'Nenhum funcionário encontrado.'}
                 </td>
               </tr>
             ) : (
@@ -283,9 +360,28 @@ export default function Funcionarios() {
 
       {/* MOBILE CARDS (<768px) */}
       <div className="md:hidden space-y-3">
-        {filteredFuncionarios.length === 0 ? (
+        {loading ? (
+          // Mobile skeleton
+          Array.from({ length: 4 }).map((_, i) => (
+            <div
+              key={`mob-skel-${i}`}
+              className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between gap-3 animate-pulse"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-full bg-slate-200" />
+                <div className="space-y-1.5">
+                  <div className="w-28 h-3.5 bg-slate-200 rounded" />
+                  <div className="w-16 h-2.5 bg-slate-100 rounded" />
+                </div>
+              </div>
+              <div className="w-12 h-5 bg-slate-100 rounded-full" />
+            </div>
+          ))
+        ) : filteredFuncionarios.length === 0 ? (
           <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-400 text-xs">
-            Nenhum funcionário encontrado.
+            {errorMessage
+              ? 'Erro ao carregar lista de funcionários.'
+              : 'Nenhum funcionário encontrado.'}
           </div>
         ) : (
           filteredFuncionarios.map((func) => {

@@ -74,24 +74,120 @@ export function getCurrentCoordinates(): Promise<string> {
   })
 }
 
+// Helper to wait briefly for authStore hydration if in progress
+async function waitForAuthHydration(maxWaitMs = 1500): Promise<void> {
+  if (pb.authStore.isValid) return
+  const startTime = Date.now()
+  while (Date.now() - startTime < maxWaitMs) {
+    if (pb.authStore.isValid) return
+    // Check if localStorage has pocketbase_auth that can be loaded
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = localStorage.getItem('pocketbase_auth')
+      if (raw && !pb.authStore.isValid) {
+        try {
+          pb.authStore.loadFromCookie(document.cookie)
+          if (pb.authStore.isValid) return
+        } catch {
+          // continue waiting
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
+
+// Fallback fetch via raw HTTP request with token in Authorization header
+async function fetchFuncionariosViaHttp(filter?: string): Promise<Funcionario[]> {
+  const token = pb.authStore.token
+  let authHeader = token ? `Bearer ${token}` : ''
+  if (!authHeader && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = localStorage.getItem('pocketbase_auth')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (parsed.token) {
+          authHeader = `Bearer ${parsed.token}`
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const queryParams = new URLSearchParams()
+  queryParams.set('page', '1')
+  queryParams.set('perPage', '500')
+  queryParams.set('sort', 'nome')
+  if (filter) {
+    queryParams.set('filter', filter)
+  }
+
+  const url = `${pb.baseUrl}/api/collections/funcionarios/records?${queryParams.toString()}`
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(authHeader ? { Authorization: authHeader } : {}),
+    },
+  })
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}: Falha ao buscar funcionários`)
+  }
+
+  const data = await response.json()
+  const items: Funcionario[] = data.items || []
+  return items.map(normalizeFuncionarioEmbedding)
+}
+
 export async function fetchFuncionariosAtivos(): Promise<Funcionario[]> {
+  await waitForAuthHydration(1200)
+
+  // Try via SDK
   try {
     const records = await pb.collection('funcionarios').getFullList<Funcionario>({
       filter: 'ativo = true',
       sort: 'nome',
+      requestKey: null, // Avoid auto-cancellation of concurrent queries
     })
     return records.map(normalizeFuncionarioEmbedding)
-  } catch (err) {
-    console.error('Erro ao buscar funcionários:', err)
-    return []
+  } catch (sdkErr: any) {
+    // If request was cancelled or 401/403 due to token hydration race, attempt authenticated HTTP fallback
+    console.warn(
+      'Tentativa via SDK falhou, usando fallback autenticado:',
+      sdkErr?.message || sdkErr,
+    )
+    try {
+      return await fetchFuncionariosViaHttp('ativo = true')
+    } catch (httpErr) {
+      console.error('Erro fatal ao buscar funcionários ativos:', httpErr)
+      return []
+    }
   }
 }
 
 export async function fetchAllFuncionarios(): Promise<Funcionario[]> {
-  const records = await pb.collection('funcionarios').getFullList<Funcionario>({
-    sort: 'nome',
-  })
-  return records.map(normalizeFuncionarioEmbedding)
+  await waitForAuthHydration(1200)
+
+  // Try via SDK
+  try {
+    const records = await pb.collection('funcionarios').getFullList<Funcionario>({
+      sort: 'nome',
+      requestKey: null, // Avoid auto-cancellation of concurrent queries
+    })
+    return records.map(normalizeFuncionarioEmbedding)
+  } catch (sdkErr: any) {
+    console.warn(
+      'Tentativa via SDK falhou em fetchAllFuncionarios, usando fallback:',
+      sdkErr?.message || sdkErr,
+    )
+    try {
+      return await fetchFuncionariosViaHttp()
+    } catch (httpErr) {
+      console.error('Erro fatal em fetchAllFuncionarios:', httpErr)
+      throw httpErr
+    }
+  }
 }
 
 export async function registrarPontoDirect(payload: {

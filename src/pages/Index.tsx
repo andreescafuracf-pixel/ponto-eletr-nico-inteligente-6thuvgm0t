@@ -54,7 +54,14 @@ import {
 } from 'lucide-react'
 
 export default function Index() {
-  const { isOnline, pendingCount, refreshPendingCount } = useAuth()
+  const {
+    isOnline,
+    pendingCount,
+    refreshPendingCount,
+    isAuthenticated,
+    isLoading: authLoading,
+    token,
+  } = useAuth()
 
   // Totem terminal identification
   const [currentDeviceId, setCurrentDeviceId] = useState<string>(getDeviceOrigin())
@@ -131,20 +138,30 @@ export default function Index() {
 
   // Load initial employees, recent logs and totems
   const loadInitialData = useCallback(async () => {
+    // Only fetch if authenticated or when token is present
+    if (!isAuthenticated && !token && !pb.authStore.isValid) {
+      return
+    }
+
     try {
       const [funcs, totemsList] = await Promise.all([fetchFuncionariosAtivos(), fetchTotems()])
       setFuncionarios(funcs)
       setAvailableTotems(totemsList)
 
-      const logs = await pb.collection('ponto_logs').getList<PontoLog>(1, 5, {
-        sort: '-data_hora_servidor',
-        expand: 'funcionario_id',
-      })
-      setRecentLogs(logs.items)
+      try {
+        const logs = await pb.collection('ponto_logs').getList<PontoLog>(1, 5, {
+          sort: '-data_hora_servidor',
+          expand: 'funcionario_id',
+          requestKey: null,
+        })
+        setRecentLogs(logs.items)
+      } catch (logErr) {
+        console.warn('Erro ao carregar logs recentes:', logErr)
+      }
     } catch (err) {
-      console.warn('Erro ao carregar dados iniciais:', err)
+      console.warn('Erro ao carregar dados iniciais no Totem:', err)
     }
-  }, [])
+  }, [isAuthenticated, token])
 
   const handleSaveTotemConfig = (selectedId: string, selectedName: string) => {
     setDeviceOrigin(selectedId)
@@ -154,21 +171,29 @@ export default function Index() {
     setTotemModalOpen(false)
   }
 
+  // Load when auth state is hydrated and ready
   useEffect(() => {
-    loadInitialData()
-  }, [loadInitialData])
+    if (authLoading) return
+    if (isAuthenticated || token || pb.authStore.isValid) {
+      loadInitialData()
+    }
+  }, [isAuthenticated, authLoading, token, loadInitialData])
 
   // Realtime subscription on ponto_logs
   useRealtime<PontoLog>('ponto_logs', (e) => {
     if (e.action === 'create') {
-      loadInitialData()
-      refreshPendingCount()
+      if (isAuthenticated || pb.authStore.isValid) {
+        loadInitialData()
+        refreshPendingCount()
+      }
     }
   })
 
   // Realtime subscription on funcionarios
   useRealtime<Funcionario>('funcionarios', () => {
-    loadInitialData()
+    if (isAuthenticated || pb.authStore.isValid) {
+      loadInitialData()
+    }
   })
 
   // Initialize face-api, QR scanner and QR generator
@@ -736,15 +761,39 @@ export default function Index() {
       // 5. Query PocketBase backend directly if not found in loaded memory
       if (!matched) {
         try {
-          const safeFilter = `qr_code = "${cleanRaw.replace(/"/g, '\\"')}" || matricula = "${cleanRaw.replace(/"/g, '\\"')}" || id = "${cleanRaw.replace(/"/g, '\\"')}"`
+          const escaped = cleanRaw.replace(/"/g, '\\"')
+          const safeFilter = `qr_code = "${escaped}" || matricula = "${escaped}" || id = "${escaped}"`
           const remoteRec = await pb
             .collection('funcionarios')
-            .getFirstListItem<Funcionario>(safeFilter)
+            .getFirstListItem<Funcionario>(safeFilter, { requestKey: null })
           if (remoteRec) {
             matched = remoteRec
           }
         } catch {
-          // not found in remote
+          // Fallback via authenticated HTTP endpoint
+          try {
+            const token = pb.authStore.token
+            const filterParam = encodeURIComponent(
+              `qr_code = "${cleanRaw.replace(/"/g, '\\"')}" || matricula = "${cleanRaw.replace(/"/g, '\\"')}" || id = "${cleanRaw.replace(/"/g, '\\"')}"`,
+            )
+            const resp = await fetch(
+              `${pb.baseUrl}/api/collections/funcionarios/records?page=1&perPage=1&filter=${filterParam}`,
+              {
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+              },
+            )
+            if (resp.ok) {
+              const resData = await resp.json()
+              if (resData.items && resData.items.length > 0) {
+                matched = resData.items[0]
+              }
+            }
+          } catch {
+            // not found
+          }
         }
       }
 
