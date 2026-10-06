@@ -9,6 +9,14 @@ import {
   calculateDailyWorkHours,
   formatMinutes,
 } from '@/lib/pontoCalculo'
+import {
+  extractTimeHHMM,
+  extractDateYMD,
+  formatDateTime,
+  getLocalDayUTCRange,
+  getTodayYMD,
+  parseDateMs,
+} from '@/lib/dateUtils'
 import { fetchTotems } from '@/services/pontoService'
 import {
   History,
@@ -40,7 +48,7 @@ export default function Historico() {
   const [loading, setLoading] = useState(true)
 
   // Filters
-  const todayStr = new Date().toISOString().split('T')[0]
+  const todayStr = getTodayYMD()
   const [startDate, setStartDate] = useState<string>(todayStr)
   const [endDate, setEndDate] = useState<string>(todayStr)
   const [filterMetodo, setFilterMetodo] = useState<'Todos' | 'Facial' | 'QR' | 'Manual'>('Todos')
@@ -81,12 +89,18 @@ export default function Historico() {
     try {
       const filterParts: string[] = []
 
-      // Date range filter
-      if (startDate) {
-        filterParts.push(`data_hora_servidor >= "${startDate} 00:00:00"`)
-      }
-      if (endDate) {
-        filterParts.push(`data_hora_servidor <= "${endDate} 23:59:59"`)
+      // Date range filter using local day UTC range (America/Sao_Paulo)
+      if (startDate && endDate) {
+        const { start } = getLocalDayUTCRange(startDate)
+        const { end } = getLocalDayUTCRange(endDate)
+        filterParts.push(`data_hora_servidor >= "${start}"`)
+        filterParts.push(`data_hora_servidor <= "${end}"`)
+      } else if (startDate) {
+        const { start } = getLocalDayUTCRange(startDate)
+        filterParts.push(`data_hora_servidor >= "${start}"`)
+      } else if (endDate) {
+        const { end } = getLocalDayUTCRange(endDate)
+        filterParts.push(`data_hora_servidor <= "${end}"`)
       }
 
       // Method filter
@@ -142,10 +156,10 @@ export default function Historico() {
     // Total batidas in the filtered set
     const totalBatidas = totalItems
 
-    // Unique employees present today
+    // Unique employees present today (comparing local YMD date)
     const presentEmployees = new Set(
       logs
-        .filter((l) => l.data_hora_servidor && l.data_hora_servidor.startsWith(todayStr))
+        .filter((l) => l.data_hora_servidor && extractDateYMD(l.data_hora_servidor) === todayStr)
         .map((l) => l.funcionario_id),
     )
     const presentesHoje = presentEmployees.size
@@ -158,12 +172,17 @@ export default function Historico() {
     const entranceMinutes: number[] = []
     presentEmployees.forEach((empId) => {
       const empLogs = logs
-        .filter((l) => l.funcionario_id === empId && l.data_hora_servidor?.startsWith(todayStr))
-        .sort((a, b) => a.data_hora_servidor.localeCompare(b.data_hora_servidor))
+        .filter(
+          (l) => l.funcionario_id === empId && extractDateYMD(l.data_hora_servidor) === todayStr,
+        )
+        .sort((a, b) => parseDateMs(a.data_hora_servidor) - parseDateMs(b.data_hora_servidor))
 
       if (empLogs[0]) {
-        const d = new Date(empLogs[0].data_hora_servidor)
-        entranceMinutes.push(d.getHours() * 60 + d.getMinutes())
+        const timeHHMM = extractTimeHHMM(empLogs[0].data_hora_servidor)
+        if (timeHHMM) {
+          const [h, m] = timeHHMM.split(':').map((v) => parseInt(v, 10) || 0)
+          entranceMinutes.push(h * 60 + m)
+        }
       }
     })
 
@@ -176,7 +195,7 @@ export default function Historico() {
     }
 
     // Calculate total hours worked in today's logs
-    const todayLogs = logs.filter((l) => l.data_hora_servidor?.startsWith(todayStr))
+    const todayLogs = logs.filter((l) => extractDateYMD(l.data_hora_servidor) === todayStr)
     const todayGroups = groupLogsByDayAndFuncionario(todayLogs)
     let totalWorkedMinutesToday = 0
     todayGroups.forEach((summary) => {
@@ -203,8 +222,18 @@ export default function Historico() {
     try {
       // Fetch all matching records without pagination for full export
       const filterParts: string[] = []
-      if (startDate) filterParts.push(`data_hora_servidor >= "${startDate} 00:00:00"`)
-      if (endDate) filterParts.push(`data_hora_servidor <= "${endDate} 23:59:59"`)
+      if (startDate && endDate) {
+        const { start } = getLocalDayUTCRange(startDate)
+        const { end } = getLocalDayUTCRange(endDate)
+        filterParts.push(`data_hora_servidor >= "${start}"`)
+        filterParts.push(`data_hora_servidor <= "${end}"`)
+      } else if (startDate) {
+        const { start } = getLocalDayUTCRange(startDate)
+        filterParts.push(`data_hora_servidor >= "${start}"`)
+      } else if (endDate) {
+        const { end } = getLocalDayUTCRange(endDate)
+        filterParts.push(`data_hora_servidor <= "${end}"`)
+      }
       if (filterMetodo !== 'Todos') filterParts.push(`tipo_entrada = "${filterMetodo}"`)
       if (filterTipo !== 'Todos') filterParts.push(`tipo = "${filterTipo}"`)
       if (filterFuncionario !== 'Todos') filterParts.push(`funcionario_id = "${filterFuncionario}"`)
@@ -234,7 +263,7 @@ export default function Historico() {
 
       const rows = allRecords.map((r) => {
         const f = r.expand?.funcionario_id
-        const d = r.data_hora_servidor ? new Date(r.data_hora_servidor).toLocaleString('pt-BR') : ''
+        const d = r.data_hora_servidor ? formatDateTime(r.data_hora_servidor, true) : ''
         return [
           `"${f?.nome || '—'}"`,
           `"${f?.matricula || '—'}"`,
@@ -489,17 +518,10 @@ export default function Historico() {
                 const func = log.expand?.funcionario_id
                 const nome = func?.nome || 'Colaborador'
                 const horaFormatada = log.data_hora_servidor
-                  ? new Date(log.data_hora_servidor).toLocaleString('pt-BR', {
-                      day: '2-digit',
-                      month: '2-digit',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                    })
+                  ? formatDateTime(log.data_hora_servidor, true)
                   : '--:--'
 
-                const dateStr = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+                const dateStr = extractDateYMD(log.data_hora_servidor) || ''
                 const dayKey = `${dateStr}___${log.funcionario_id}`
                 const daySummary = dailySummaries.get(dayKey)
 
@@ -637,11 +659,11 @@ export default function Historico() {
             const func = log.expand?.funcionario_id
             const nome = func?.nome || 'Colaborador'
             const horaFormatada = log.data_hora_servidor
-              ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
+              ? formatDateTime(log.data_hora_servidor, true)
               : '--:--'
 
             const tipoMeta = getTipoMeta(log.tipo)
-            const dateStr = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+            const dateStr = extractDateYMD(log.data_hora_servidor) || ''
             const dayKey = `${dateStr}___${log.funcionario_id}`
             const daySummary = dailySummaries.get(dayKey)
 

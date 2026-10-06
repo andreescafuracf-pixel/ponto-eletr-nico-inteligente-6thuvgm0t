@@ -25,6 +25,7 @@ import {
 } from '@/services/pontoService'
 import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
 import { inferNextTipo, getTipoMeta } from '@/lib/pontoCalculo'
+import { extractTimeHHMM, extractDateYMD, getTodayYMD } from '@/lib/dateUtils'
 import pb from '@/lib/pocketbase/client'
 import {
   Camera,
@@ -368,16 +369,18 @@ export default function Index() {
       processingLockRef.current = true
 
       const now = new Date()
-      const timeStr = now.toLocaleTimeString('pt-BR', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      })
+      const timeStr =
+        extractTimeHHMM(now.toISOString()) ||
+        now.toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
 
-      // Calculate offline fallback inferred sequence type
-      const todayPrefix = now.toISOString().slice(0, 10)
+      // Calculate offline fallback inferred sequence type using local date
+      const todayYMD = getTodayYMD()
       const empLogsToday = recentLogs.filter(
-        (l) => l.funcionario_id === func.id && l.data_hora_servidor?.startsWith(todayPrefix),
+        (l) => l.funcionario_id === func.id && extractDateYMD(l.data_hora_servidor) === todayYMD,
       )
       const inferredOfflineTipo = inferNextTipo(empLogsToday)
 
@@ -1643,12 +1646,7 @@ export default function Index() {
               recentLogs.map((log) => {
                 const func = log.expand?.funcionario_id
                 const nome = func?.nome || 'Funcionário'
-                const horaFormatada = log.data_hora_servidor
-                  ? new Date(log.data_hora_servidor).toLocaleTimeString('pt-BR', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })
-                  : '--:--'
+                const horaFormatada = extractTimeHHMM(log.data_hora_servidor) || '--:--'
 
                 return (
                   <div

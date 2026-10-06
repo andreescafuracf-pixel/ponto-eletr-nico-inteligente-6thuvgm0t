@@ -3,12 +3,16 @@ import { useSearchParams } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Funcionario, PontoLog, PontoTipo, SystemUser, TotemDevice } from '@/types/ponto'
+import { calculateDailyWorkHours, formatMinutes, getTipoMeta } from '@/lib/pontoCalculo'
 import {
-  calculateDailyWorkHours,
-  formatMinutes,
-  getTipoMeta,
   extractTimeHHMM,
-} from '@/lib/pontoCalculo'
+  extractDateYMD,
+  formatDateTime,
+  localToUTCISO,
+  getLocalMonthUTCRange,
+  getLocalDayUTCRange,
+  getTodayYMD,
+} from '@/lib/dateUtils'
 import {
   ShieldAlert,
   BarChart3,
@@ -148,12 +152,10 @@ export default function Admin() {
   const fetchReportLogs = useCallback(async () => {
     setLoadingReport(true)
     try {
-      const startStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01 00:00:00`
-      const lastDay = new Date(selectedYear, selectedMonth, 0).getDate()
-      const endStr = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')} 23:59:59`
+      const { start, end } = getLocalMonthUTCRange(selectedYear, selectedMonth)
 
       const records = await pb.collection('ponto_logs').getFullList<PontoLog>({
-        filter: `data_hora_servidor >= "${startStr}" && data_hora_servidor <= "${endStr}"`,
+        filter: `data_hora_servidor >= "${start}" && data_hora_servidor <= "${end}"`,
         sort: 'data_hora_servidor',
       })
       setReportLogs(records)
@@ -191,7 +193,7 @@ export default function Admin() {
       // Group by day for this employee
       const daysMap = new Map<string, PontoLog[]>()
       for (const log of empLogs) {
-        const dateKey = log.data_hora_servidor ? log.data_hora_servidor.split(' ')[0] : ''
+        const dateKey = extractDateYMD(log.data_hora_servidor) || ''
         if (dateKey) {
           const list = daysMap.get(dateKey) || []
           list.push(log)
@@ -497,7 +499,7 @@ export default function Admin() {
     searchParams.get('funcionario') || 'Todos',
   )
   const [filterManualDate, setFilterManualDate] = useState<string>(
-    searchParams.get('data') || now.toISOString().slice(0, 10),
+    searchParams.get('data') || getTodayYMD(),
   )
 
   // Form state for creating / editing manual record
@@ -506,9 +508,7 @@ export default function Admin() {
   const [formFuncionarioId, setFormFuncionarioId] = useState<string>(
     searchParams.get('funcionario') || '',
   )
-  const [formData, setFormData] = useState<string>(
-    searchParams.get('data') || now.toISOString().slice(0, 10),
-  )
+  const [formData, setFormData] = useState<string>(searchParams.get('data') || getTodayYMD())
   const [formHora, setFormHora] = useState<string>('08:00')
   const [formTipo, setFormTipo] = useState<PontoTipo>('entrada')
   const [formJustificativa, setFormJustificativa] = useState<string>('')
@@ -544,8 +544,9 @@ export default function Admin() {
     try {
       const filterParts: string[] = []
       if (filterManualDate) {
-        filterParts.push(`data_hora_servidor >= "${filterManualDate} 00:00:00"`)
-        filterParts.push(`data_hora_servidor <= "${filterManualDate} 23:59:59"`)
+        const { start, end } = getLocalDayUTCRange(filterManualDate)
+        filterParts.push(`data_hora_servidor >= "${start}"`)
+        filterParts.push(`data_hora_servidor <= "${end}"`)
       }
       if (filterManualFuncionario && filterManualFuncionario !== 'Todos') {
         filterParts.push(`funcionario_id = "${filterManualFuncionario}"`)
@@ -579,7 +580,7 @@ export default function Admin() {
     }
     setEditingLogId(null)
     setFormFuncionarioId(funcionarios[0]?.id || '')
-    setFormData(filterManualDate || now.toISOString().slice(0, 10))
+    setFormData(filterManualDate || getTodayYMD())
     setFormHora('08:00')
     setFormTipo('entrada')
     setFormJustificativa('')
@@ -595,9 +596,8 @@ export default function Admin() {
     setEditingLogId(log.id)
     setFormFuncionarioId(log.funcionario_id)
     const dt = log.data_hora_servidor || ''
-    const parts = dt.split(' ')
-    setFormData(parts[0] || now.toISOString().slice(0, 10))
-    setFormHora(parts[1] ? parts[1].slice(0, 5) : '08:00')
+    setFormData(extractDateYMD(dt) || getTodayYMD())
+    setFormHora(extractTimeHHMM(dt) || '08:00')
     setFormTipo(log.tipo || 'entrada')
     setFormJustificativa(log.justificativa || '')
     setFormError(null)
@@ -645,7 +645,7 @@ export default function Admin() {
       variant: 'primary',
       onConfirm: async () => {
         setFormSubmitting(true)
-        const combinedDateTime = `${formData} ${formHora}:00`
+        const combinedDateTime = localToUTCISO(formData, formHora)
         const adminEmail = user?.email || user?.name || 'admin'
 
         try {
@@ -708,7 +708,12 @@ export default function Admin() {
       requireTypedWord: 'EXCLUIR',
       details: [
         { label: 'Colaborador', value: func?.nome || '—' },
-        { label: 'Data e Hora', value: logToDel?.data_hora_servidor || '—' },
+        {
+          label: 'Data e Hora',
+          value: logToDel?.data_hora_servidor
+            ? formatDateTime(logToDel.data_hora_servidor, true)
+            : '—',
+        },
         { label: 'Tipo', value: getTipoMeta(logToDel?.tipo).label },
         { label: 'Administrador Responsável', value: user?.email || user?.name || 'admin' },
       ],
@@ -1690,7 +1695,7 @@ export default function Admin() {
                         const func = log.expand?.funcionario_id
                         const tipoMeta = getTipoMeta(log.tipo)
                         const dStr = log.data_hora_servidor
-                          ? new Date(log.data_hora_servidor).toLocaleString('pt-BR')
+                          ? formatDateTime(log.data_hora_servidor, true)
                           : '—'
 
                         return (

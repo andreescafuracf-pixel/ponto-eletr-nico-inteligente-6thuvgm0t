@@ -34,27 +34,47 @@ routerAdd('POST', '/backend/v1/ponto/registrar', (e) => {
     return e.json(400, { message: 'Funcionário está inativo.' })
   }
 
-  // Determine current day start and end in UTC/ISO
+  // Determine current time in UTC for storage and determine local day in America/Sao_Paulo (UTC-3)
   const now = new Date()
   const serverTime = now.toISOString().replace('T', ' ').slice(0, 19)
 
-  const year = now.getFullYear()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  const todayPrefix = year + '-' + month + '-' + day
+  // America/Sao_Paulo is UTC-3 (standard time, offset = -3 hours = -180 minutes)
+  // Shift timestamp by -3 hours to extract the local YYYY-MM-DD in Brasília time
+  const BRASILIA_OFFSET_MS = -3 * 60 * 60 * 1000
+  const localBrasiliaDate = new Date(now.getTime() + BRASILIA_OFFSET_MS)
 
-  // Query today's logs for this employee sorted descending by time to check 2-min duplicate rule and sequence
+  const bYear = localBrasiliaDate.getUTCFullYear()
+  const bMonth = String(localBrasiliaDate.getUTCMonth() + 1).padStart(2, '0')
+  const bDay = String(localBrasiliaDate.getUTCDate()).padStart(2, '0')
+
+  // The local day starts at 00:00:00 Brasília time -> 03:00:00 UTC of the same date
+  // The local day ends at 23:59:59 Brasília time -> 02:59:59 UTC of the next date
+  const startDayUtcMs = Date.UTC(
+    bYear,
+    localBrasiliaDate.getUTCMonth(),
+    localBrasiliaDate.getUTCDate(),
+    3,
+    0,
+    0,
+  )
+  const endDayUtcMs = startDayUtcMs + 24 * 60 * 60 * 1000 - 1000
+
+  const startDayUtcStr = new Date(startDayUtcMs).toISOString().replace('T', ' ').slice(0, 19)
+  const endDayUtcStr = new Date(endDayUtcMs).toISOString().replace('T', ' ').slice(0, 19)
+
+  // Query today's logs (local Brasília day) for this employee sorted descending by time
   let todayLogs = []
   try {
     todayLogs = $app.findRecordsByFilter(
       'ponto_logs',
-      'funcionario_id = {:fId} && data_hora_servidor >= {:startDay}',
+      'funcionario_id = {:fId} && data_hora_servidor >= {:startDay} && data_hora_servidor <= {:endDay}',
       '-data_hora_servidor',
-      10,
+      20,
       0,
       {
         fId: funcionarioId,
-        startDay: todayPrefix + ' 00:00:00',
+        startDay: startDayUtcStr,
+        endDay: endDayUtcStr,
       },
     )
   } catch (queryErr) {
