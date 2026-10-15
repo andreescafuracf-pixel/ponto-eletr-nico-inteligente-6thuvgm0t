@@ -89,8 +89,8 @@ export default function TotemPublico() {
 
   // Refs
   const videoRef = useRef<HTMLVideoElement>(null)
-  const scanSessionTimerRef = useRef<NodeJS.Timeout | null>(null)
-  const scanCountdownTimerRef = useRef<NodeJS.Timeout | null>(null)
+  const scanSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scanCountdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const processingLockRef = useRef(false)
   const blinkHistoryRef = useRef<number[]>([])
   const isScanningActiveRef = useRef(false)

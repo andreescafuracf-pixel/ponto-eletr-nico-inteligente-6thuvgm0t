@@ -144,8 +144,9 @@ export default function MeuPonto() {
     loadFuncionarioAndLogs()
   }, [loadFuncionarioAndLogs])
 
+  const emptyTotemMap = new Map<string, string>()
   const daysData = funcionario
-    ? buildDaysDataForEmployee(funcionario, pontoLogs, selectedYear, selectedMonth)
+    ? buildDaysDataForEmployee(selectedYear, selectedMonth, pontoLogs, emptyTotemMap)
     : []
 
   const summary = computeMonthlySummary(daysData)
@@ -294,7 +295,7 @@ export default function MeuPonto() {
                 {summary.totalHoursFormatted}h
               </div>
               <span className="text-[11px] text-slate-400">
-                {summary.workedDays} dias com registro no mês
+                {summary.workedDaysCount} dias com registro no mês
               </span>
             </div>
 
@@ -313,7 +314,7 @@ export default function MeuPonto() {
                 Dias sem Registro (Úteis)
               </span>
               <div className="text-2xl font-black text-rose-600 mt-1 tabular-nums">
-                {summary.faltasDays}
+                {summary.faltasCount}
               </div>
               <span className="text-[11px] text-slate-400">Dias úteis sem batidas cadastradas</span>
             </div>
