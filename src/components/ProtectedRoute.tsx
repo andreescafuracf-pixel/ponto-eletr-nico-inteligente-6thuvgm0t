@@ -1,9 +1,21 @@
 import { Navigate, Outlet } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
-import { Loader2 } from 'lucide-react'
+import { useAuth, type AccessLevel } from '@/contexts/AuthContext'
+import { Loader2, ShieldAlert } from 'lucide-react'
 
-export default function ProtectedRoute() {
-  const { isAuthenticated, isLoading } = useAuth()
+import type { ReactNode } from 'react'
+
+interface ProtectedRouteProps {
+  allowedRoles?: AccessLevel[]
+  redirectTo?: string
+  children?: ReactNode
+}
+
+export default function ProtectedRoute({
+  allowedRoles,
+  redirectTo,
+  children,
+}: ProtectedRouteProps = {}) {
+  const { isAuthenticated, isLoading, accessLevel } = useAuth()
 
   if (isLoading) {
     return (
@@ -20,5 +32,37 @@ export default function ProtectedRoute() {
     return <Navigate to="/login" replace />
   }
 
-  return <Outlet />
+  if (allowedRoles && allowedRoles.length > 0 && !allowedRoles.includes(accessLevel)) {
+    if (redirectTo) {
+      return <Navigate to={redirectTo} replace />
+    }
+    // Default redirects according to profile
+    if (accessLevel === 'basico') {
+      return <Navigate to="/meu-ponto" replace />
+    }
+    if (accessLevel === 'totem') {
+      return <Navigate to="/" replace />
+    }
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F5F7FA] p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl border border-slate-200 p-6 text-center shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-3">
+            <ShieldAlert className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-bold text-slate-900 mb-1">Acesso Restrito</h2>
+          <p className="text-xs text-slate-500 mb-4">
+            Seu perfil atual ({accessLevel}) não possui permissão para acessar esta área.
+          </p>
+          <a
+            href="/"
+            className="inline-block px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl"
+          >
+            Voltar ao Início
+          </a>
+        </div>
+      </div>
+    )
+  }
+
+  return children ? <>{children}</> : <Outlet />
 }

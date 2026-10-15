@@ -18,7 +18,17 @@ import {
 } from 'lucide-react'
 
 export default function Layout() {
-  const { user, logout, isOnline, pendingCount } = useAuth()
+  const {
+    user,
+    logout,
+    isOnline,
+    pendingCount,
+    accessLevel,
+    isMaster,
+    isIntermediario,
+    isBasico,
+    isTotem,
+  } = useAuth()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
@@ -28,18 +38,102 @@ export default function Layout() {
     navigate('/login')
   }
 
+  // Se o usuário logado for perfil 'totem', renderiza em modo quiosque estrito sem sidebar
+  if (isTotem) {
+    return (
+      <div className="min-h-screen bg-[#F5F7FA] flex flex-col relative">
+        {/* Barra superior minimalista com botão discreto de encerrar sessão do totem */}
+        <header className="fixed top-0 inset-x-0 h-11 bg-[#0F172A]/90 backdrop-blur border-b border-slate-800 text-slate-300 z-50 px-4 flex items-center justify-between text-xs">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-teal-400 animate-pulse" />
+            <span className="font-bold text-white tracking-wide">PontoIntel • Terminal Totem</span>
+            <span className="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold bg-teal-500/20 text-teal-300 border border-teal-500/30">
+              Modo Quiosque
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <span
+                className={`w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`}
+              />
+              <span>{isOnline ? 'Online' : 'Offline'}</span>
+            </div>
+
+            <button
+              onClick={handleLogout}
+              className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:text-white bg-rose-950/40 hover:bg-rose-900/80 rounded-lg border border-rose-800/40 transition-colors"
+              title="Encerrar sessão do Totem"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sair</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex flex-col pt-11">
+          <Outlet />
+        </main>
+      </div>
+    )
+  }
+
   const isTotemPage = location.pathname === '/'
 
-  const navItems = [
-    { name: 'Totem', path: '/', icon: Camera },
-    { name: 'Cadastros', path: '/funcionarios/cadastrar', icon: UserPlus },
-    { name: 'Histórico', path: '/historico', icon: History },
-    { name: 'Funcionários', path: '/funcionarios', icon: Users },
-    { name: 'Espelho de Ponto', path: '/admin?tab=espelho', icon: FileSpreadsheet },
-    { name: 'Administração', path: '/admin', icon: ShieldAlert },
-  ]
+  // Construir menu de navegação de acordo com o perfil de acesso
+  // - master: tudo (Totem, Meu Ponto, Cadastros, Histórico, Funcionários, Espelho, Administração)
+  // - intermediario: Histórico e Cadastros/Funcionários (+ Totem de apoio)
+  // - basico: apenas "Meu Ponto"
+  const navItems = []
 
-  const userName = user?.name || user?.email || 'Administrador'
+  if (isMaster || isIntermediario) {
+    navItems.push({ name: 'Totem', path: '/', icon: Camera })
+  }
+
+  // "Meu Ponto" disponível para básico e para quem quiser ver o próprio ponto
+  navItems.push({ name: 'Meu Ponto', path: '/meu-ponto', icon: Clock })
+
+  if (isMaster || isIntermediario) {
+    navItems.push({ name: 'Cadastros', path: '/funcionarios/cadastrar', icon: UserPlus })
+    navItems.push({ name: 'Histórico', path: '/historico', icon: History })
+    navItems.push({ name: 'Funcionários', path: '/funcionarios', icon: Users })
+  }
+
+  if (isMaster) {
+    navItems.push({ name: 'Espelho de Ponto', path: '/admin?tab=espelho', icon: FileSpreadsheet })
+    navItems.push({ name: 'Administração', path: '/admin', icon: ShieldAlert })
+  }
+
+  const userName = user?.name || user?.email || 'Usuário'
+
+  const roleBadgeMap: Record<string, { label: string; bg: string; text: string; border: string }> =
+    {
+      master: {
+        label: 'Master',
+        bg: 'bg-purple-900/40',
+        text: 'text-purple-300',
+        border: 'border-purple-500/40',
+      },
+      intermediario: {
+        label: 'Intermediário (RH)',
+        bg: 'bg-blue-900/40',
+        text: 'text-blue-300',
+        border: 'border-blue-500/40',
+      },
+      basico: {
+        label: 'Básico (Colaborador)',
+        bg: 'bg-emerald-900/40',
+        text: 'text-emerald-300',
+        border: 'border-emerald-500/40',
+      },
+      totem: {
+        label: 'Totem',
+        bg: 'bg-teal-900/40',
+        text: 'text-teal-300',
+        border: 'border-teal-500/40',
+      },
+    }
+  const badgeInfo = roleBadgeMap[accessLevel] || roleBadgeMap.basico
 
   return (
     <div className="flex min-h-screen bg-[#F5F7FA]">
@@ -109,6 +203,11 @@ export default function Layout() {
             <div className="min-w-0">
               <p className="text-sm font-medium text-slate-100 truncate">{userName}</p>
               <p className="text-xs text-slate-400 truncate">{user?.email || 'Admin'}</p>
+              <span
+                className={`inline-block mt-0.5 px-2 py-0.2 rounded text-[10px] font-bold border ${badgeInfo.bg} ${badgeInfo.text} ${badgeInfo.border}`}
+              >
+                {badgeInfo.label}
+              </span>
             </div>
           </div>
           <button
@@ -217,6 +316,11 @@ export default function Layout() {
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-200 truncate">{userName}</p>
                 <p className="text-[10px] text-slate-400 truncate">{user?.email}</p>
+                <span
+                  className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold border ${badgeInfo.bg} ${badgeInfo.text} ${badgeInfo.border}`}
+                >
+                  {badgeInfo.label}
+                </span>
               </div>
             </div>
           </div>

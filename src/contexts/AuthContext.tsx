@@ -4,11 +4,24 @@ import type { RecordModel } from 'pocketbase'
 import { countPendingClockIns } from '@/lib/offlineQueue'
 import { drainOfflineQueue } from '@/services/pontoService'
 
+export type AccessLevel = 'master' | 'intermediario' | 'basico' | 'totem'
+
 interface AuthContextType {
   user: RecordModel | null
   token: string
   role: 'admin' | 'usuario'
+  accessLevel: AccessLevel
+  linkedFuncionarioId: string | null
+  isMaster: boolean
+  isIntermediario: boolean
+  isBasico: boolean
+  isTotem: boolean
   isAdmin: boolean
+  canAccessAdmin: boolean
+  canManageFuncionarios: boolean
+  canViewHistorico: boolean
+  canEditPontos: boolean
+  canAccessTotemInternal: boolean
   isAuthenticated: boolean
   isLoading: boolean
   isOnline: boolean
@@ -79,10 +92,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const userEmail = (user?.email || '').toLowerCase()
-  const rawRole = (user as any)?.role
-  // A user is admin if role is explicitly 'admin' or if email matches demo admin andre_scafuracf@hotmail.com
-  const isAdmin = rawRole === 'admin' || userEmail === 'andre_scafuracf@hotmail.com'
-  const role: 'admin' | 'usuario' = isAdmin ? 'admin' : 'usuario'
+  const rawRole = ((user as any)?.role || '').toLowerCase()
+
+  // Compute 4 main user access levels:
+  // - master: total access, includes admin panel, reports, manual edits, users/permissions
+  // - intermediario: only view Historico and manage Funcionarios/Cadastros. No Admin, no edits.
+  // - basico: only "Meu Ponto" (their own sheet, read-only).
+  // - totem: exclusive kiosk mode directly to Totem screen without navigation
+  let accessLevel: AccessLevel = 'basico'
+  if (rawRole === 'master' || rawRole === 'admin' || userEmail === 'andre_scafuracf@hotmail.com') {
+    accessLevel = 'master'
+  } else if (rawRole === 'intermediario') {
+    accessLevel = 'intermediario'
+  } else if (rawRole === 'totem') {
+    accessLevel = 'totem'
+  } else {
+    accessLevel = 'basico'
+  }
+
+  const linkedFuncionarioId: string | null = (user as any)?.funcionario_id || null
+
+  const isMaster = accessLevel === 'master'
+  const isIntermediario = accessLevel === 'intermediario'
+  const isBasico = accessLevel === 'basico'
+  const isTotem = accessLevel === 'totem'
+
+  // Compatibility flags
+  const isAdmin = isMaster
+  const role: 'admin' | 'usuario' = isMaster ? 'admin' : 'usuario'
+
+  // Specific permissions
+  const canAccessAdmin = isMaster
+  const canManageFuncionarios = isMaster || isIntermediario
+  const canViewHistorico = isMaster || isIntermediario
+  const canEditPontos = isMaster
+  const canAccessTotemInternal = isMaster || isIntermediario || isTotem
 
   const login = async (email: string, pass: string) => {
     await pb.collection('users').authWithPassword(email, pass)
@@ -102,7 +146,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         token,
         role,
+        accessLevel,
+        linkedFuncionarioId,
+        isMaster,
+        isIntermediario,
+        isBasico,
+        isTotem,
         isAdmin,
+        canAccessAdmin,
+        canManageFuncionarios,
+        canViewHistorico,
+        canEditPontos,
+        canAccessTotemInternal,
         isAuthenticated: !!token && !!user,
         isLoading,
         isOnline,

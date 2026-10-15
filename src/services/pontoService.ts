@@ -201,6 +201,7 @@ export async function registrarPontoDirect(payload: {
   justificativa?: string
   registrado_por?: string
   dispositivo_origem?: string
+  totem_token?: string
   local_id?: string
   geolocalizacao?: string
 }): Promise<{
@@ -234,6 +235,7 @@ export async function registrarPontoDirect(payload: {
           justificativa: payload.justificativa,
           registrado_por: payload.registrado_por,
           dispositivo_origem: dispositivoOrigem,
+          totem_token: payload.totem_token,
           geolocalizacao: payload.geolocalizacao || '',
           data_hora_cliente: clientTime,
           local_id: localId,

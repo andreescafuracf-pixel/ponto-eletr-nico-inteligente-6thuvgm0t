@@ -15,6 +15,7 @@ import {
 } from '@/lib/dateUtils'
 import {
   ShieldAlert,
+  ShieldCheck,
   BarChart3,
   Users2,
   CalendarDays,
@@ -64,9 +65,9 @@ export default function Admin() {
 
   // Keep query param updated
   const handleTabChange = (
-    tab: 'relatorios' | 'espelho' | 'lancamentos' | 'usuarios' | 'totems',
+    tab: 'relatorios' | 'espelho' | 'lancamentos' | 'usuarios' | 'totems' | 'permissoes',
   ) => {
-    setActiveTab(tab)
+    setActiveTab(tab as any)
     setSearchParams((prev) => {
       prev.set('tab', tab)
       return prev
@@ -334,6 +335,10 @@ export default function Admin() {
   const [newUserName, setNewUserName] = useState('')
   const [newUserEmail, setNewUserEmail] = useState('')
   const [newUserPassword, setNewUserPassword] = useState('')
+  const [newUserRole, setNewUserRole] = useState<'master' | 'intermediario' | 'basico' | 'totem'>(
+    'basico',
+  )
+  const [newUserFuncionarioId, setNewUserFuncionarioId] = useState<string>('')
   const [userActionMessage, setUserActionMessage] = useState<{
     type: 'success' | 'error'
     text: string
@@ -382,7 +387,7 @@ export default function Admin() {
   }, [])
 
   useEffect(() => {
-    if (activeTab === 'usuarios') {
+    if (activeTab === 'usuarios' || (activeTab as any) === 'permissoes') {
       fetchUsers()
     }
   }, [activeTab, fetchUsers])
@@ -407,6 +412,8 @@ export default function Admin() {
           email: newUserEmail,
           password: newUserPassword,
           name: newUserName,
+          role: newUserRole,
+          funcionario_id: newUserFuncionarioId || undefined,
           verified: true,
         }),
       })
@@ -421,6 +428,8 @@ export default function Admin() {
       setNewUserEmail('')
       setNewUserPassword('')
       setNewUserName('')
+      setNewUserRole('basico')
+      setNewUserFuncionarioId('')
       setUserModalOpen(false)
       fetchUsers()
     } catch (err: any) {
@@ -482,6 +491,64 @@ export default function Admin() {
       }
     } catch (err) {
       console.warn('Erro ao alternar status do usuário:', err)
+    }
+  }
+
+  const handleUpdateUserRole = async (
+    targetUser: SystemUser,
+    newRole: 'master' | 'intermediario' | 'basico' | 'totem',
+  ) => {
+    if (targetUser.email.toLowerCase() === 'andre_scafuracf@hotmail.com' && newRole !== 'master') {
+      alert('O usuário mestre permanente andre_scafuracf@hotmail.com não pode ser rebaixado.')
+      return
+    }
+
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'update_role',
+          user_id: targetUser.id,
+          role: newRole,
+        }),
+      })
+
+      const data = await res.json()
+      if (!res.ok) {
+        alert(data.message || 'Falha ao atualizar nível de permissão.')
+        return
+      }
+
+      fetchUsers()
+    } catch (err: any) {
+      alert('Erro ao atualizar permissão: ' + err.message)
+    }
+  }
+
+  const handleLinkFuncionario = async (targetUser: SystemUser, funcionarioId: string) => {
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'link_funcionario',
+          user_id: targetUser.id,
+          funcionario_id: funcionarioId,
+        }),
+      })
+
+      if (res.ok) {
+        fetchUsers()
+      }
+    } catch (err) {
+      console.warn('Erro ao vincular colaborador:', err)
     }
   }
 
@@ -792,15 +859,15 @@ export default function Admin() {
             <span>Totems & Terminais</span>
           </button>
           <button
-            onClick={() => handleTabChange('usuarios')}
+            onClick={() => handleTabChange('permissoes')}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
-              activeTab === 'usuarios'
+              (activeTab as any) === 'permissoes' || activeTab === 'usuarios'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
-            <Users2 className="w-4 h-4 text-teal-400" />
-            <span>Gestão de Usuários</span>
+            <ShieldCheck className="w-4 h-4 text-teal-400" />
+            <span>Permissões & Usuários</span>
           </button>
         </div>
       </div>
@@ -1355,15 +1422,19 @@ export default function Admin() {
       )}
 
       {/* ======================================================== */}
-      {/* TAB 3: GESTÃO DE USUÁRIOS */}
+      {/* TAB: PERMISSÕES & GESTÃO DE USUÁRIOS */}
       {/* ======================================================== */}
-      {activeTab === 'usuarios' && (
+      {(activeTab === 'usuarios' || (activeTab as any) === 'permissoes') && (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">Usuários do Sistema (Operadores)</h2>
-              <p className="text-xs text-slate-500">
-                Controle de contas com permissão de login no terminal e painel de administração
+              <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-teal-600" />
+                <span>Painel de Permissões & Gestão de Usuários</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Gerencie os níveis de acesso (Master, Intermediário, Básico e Totem) de todos os
+                usuários do PontoIntel.
               </p>
             </div>
 
@@ -1379,105 +1450,234 @@ export default function Admin() {
             </button>
           </div>
 
+          {/* Cards explicativos dos 4 níveis de perfil */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-3.5 bg-purple-50/70 border border-purple-200/80 rounded-2xl space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-purple-900">
+                <span className="w-2.5 h-2.5 rounded-full bg-purple-600" />
+                <span>Master (Acesso Total)</span>
+              </div>
+              <p className="text-purple-800/80 text-[11px] leading-relaxed">
+                Acesso irrestrito a todo o sistema: relatórios, espelho de ponto, lançamentos
+                manuais, edição/exclusão de batidas e este painel de permissões.
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-blue-50/70 border border-blue-200/80 rounded-2xl space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-blue-900">
+                <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
+                <span>Intermediário (RH / Gestor)</span>
+              </div>
+              <p className="text-blue-800/80 text-[11px] leading-relaxed">
+                Pode visualizar o Histórico geral e cadastrar/gerenciar Funcionários (fotos,
+                biometria e QR). Não acessa Administração nem edita batidas.
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-emerald-50/70 border border-emerald-200/80 rounded-2xl space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-emerald-900">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" />
+                <span>Básico (Colaborador)</span>
+              </div>
+              <p className="text-emerald-800/80 text-[11px] leading-relaxed">
+                Acessa apenas "Meu Ponto" em modo somente leitura (seu próprio espelho mensal e
+                histórico pessoal). Não altera batidas nem vê outros colaboradores.
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-teal-50/70 border border-teal-200/80 rounded-2xl space-y-1.5">
+              <div className="flex items-center gap-2 font-bold text-teal-900">
+                <span className="w-2.5 h-2.5 rounded-full bg-teal-600" />
+                <span>Totem (Terminal Quiosque)</span>
+              </div>
+              <p className="text-teal-800/80 text-[11px] leading-relaxed">
+                Acesso exclusivo para terminais físicos: vai direto ao Totem em modo quiosque sem
+                barra de navegação/sidebar. Pode ser compartilhado por link.
+              </p>
+            </div>
+          </div>
+
+          {/* Tabela de Usuários */}
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
                 <tr>
                   <th className="py-3.5 px-4">Nome do Usuário</th>
                   <th className="py-3.5 px-4">E-mail</th>
-                  <th className="py-3.5 px-4">Perfil / Permissão</th>
-                  <th className="py-3.5 px-4">Status de Verificação</th>
-                  <th className="py-3.5 px-4">Criado em</th>
-                  <th className="py-3.5 px-4 text-right">Ações</th>
+                  <th className="py-3.5 px-4">Perfil Atual</th>
+                  <th className="py-3.5 px-4">Colaborador Vinculado</th>
+                  <th className="py-3.5 px-4">Status</th>
+                  <th className="py-3.5 px-4 text-right">Alterar Nível / Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loadingUsers ? (
                   <tr>
-                    <td colSpan={5} className="py-12 text-center text-slate-400">
-                      Carregando usuários...
+                    <td colSpan={6} className="py-12 text-center text-slate-400">
+                      Carregando usuários do sistema...
                     </td>
                   </tr>
                 ) : usersList.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-12 text-center text-slate-400">
+                    <td colSpan={6} className="py-12 text-center text-slate-400">
                       Nenhum usuário cadastrado.
                     </td>
                   </tr>
                 ) : (
-                  usersList.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-full bg-slate-800 text-teal-400 font-bold flex items-center justify-center text-xs">
-                            {(u.name || u.email).charAt(0).toUpperCase()}
+                  usersList.map((u) => {
+                    const isPermanentMaster =
+                      u.email.toLowerCase() === 'andre_scafuracf@hotmail.com'
+                    let currentRole = u.role || 'basico'
+                    if (isPermanentMaster || currentRole === 'admin') currentRole = 'master'
+                    if (currentRole === 'usuario') currentRole = 'basico'
+
+                    const roleBadgeStyles: Record<
+                      string,
+                      { bg: string; text: string; border: string; label: string }
+                    > = {
+                      master: {
+                        bg: 'bg-purple-100',
+                        text: 'text-purple-800',
+                        border: 'border-purple-300',
+                        label: 'Master',
+                      },
+                      intermediario: {
+                        bg: 'bg-blue-100',
+                        text: 'text-blue-800',
+                        border: 'border-blue-300',
+                        label: 'Intermediário',
+                      },
+                      basico: {
+                        bg: 'bg-emerald-100',
+                        text: 'text-emerald-800',
+                        border: 'border-emerald-300',
+                        label: 'Básico',
+                      },
+                      totem: {
+                        bg: 'bg-teal-100',
+                        text: 'text-teal-800',
+                        border: 'border-teal-300',
+                        label: 'Totem',
+                      },
+                    }
+                    const badge = roleBadgeStyles[currentRole] || roleBadgeStyles.basico
+
+                    const linkedFunc = funcionarios.find((f) => f.id === u.funcionario_id)
+
+                    return (
+                      <tr key={u.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-slate-800 text-teal-400 font-bold flex items-center justify-center text-xs flex-shrink-0">
+                              {(u.name || u.email).charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <span className="font-bold text-slate-900 block">
+                                {u.name || 'Sem nome'}
+                              </span>
+                              {isPermanentMaster && (
+                                <span className="text-[10px] text-amber-600 font-semibold">
+                                  Master Permanente (Criador)
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <span className="font-bold text-slate-900">{u.name || 'Sem nome'}</span>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px]">
-                        {u.email}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            u.role === 'admin' ||
-                            u.email.toLowerCase() === 'andre_scafuracf@hotmail.com'
-                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                              : 'bg-slate-100 text-slate-600 border border-slate-200'
-                          }`}
-                        >
-                          <ShieldAlert className="w-3 h-3" />
-                          <span>
-                            {u.role === 'admin' ||
-                            u.email.toLowerCase() === 'andre_scafuracf@hotmail.com'
-                              ? 'Administrador'
-                              : 'Usuário Padrão'}
-                          </span>
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                            u.verified
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-amber-50 text-amber-700 border border-amber-200'
-                          }`}
-                        >
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-700 font-mono text-[11px]">
+                          {u.email}
+                        </td>
+                        <td className="py-3.5 px-4">
                           <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              u.verified ? 'bg-emerald-500' : 'bg-amber-500'
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${badge.bg} ${badge.text} ${badge.border}`}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-current opacity-70" />
+                            <span>{badge.label}</span>
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <select
+                            value={u.funcionario_id || ''}
+                            onChange={(e) => handleLinkFuncionario(u, e.target.value)}
+                            className="px-2 py-1 text-[11px] bg-slate-50 border border-slate-300 rounded-lg max-w-[160px] truncate focus:bg-white focus:outline-none"
+                            title="Vincule a um colaborador para que o perfil Básico veja seu espelho"
+                          >
+                            <option value="">Nenhum vinculado</option>
+                            {funcionarios.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.nome} ({f.matricula})
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              u.verified
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-700 border border-amber-200'
                             }`}
-                          />
-                          <span>{u.verified ? 'Ativo / Verificado' : 'Pendente'}</span>
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-500 text-[11px]">
-                        {u.created ? new Date(u.created).toLocaleDateString('pt-BR') : '—'}
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            onClick={() => handleToggleUserVerified(u)}
-                            className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
                           >
-                            {u.verified ? 'Desativar' : 'Ativar'}
-                          </button>
-                          <button
-                            onClick={() => {
-                              setSelectedUserForReset(u)
-                              setNewPasswordValue('')
-                              setResetModalOpen(true)
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
-                          >
-                            <KeyRound className="w-3 h-3" />
-                            <span>Redefinir Senha</span>
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                u.verified ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                            <span>{u.verified ? 'Ativo' : 'Pendente'}</span>
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-2 flex-wrap">
+                            {/* Seletor rápido de Perfil */}
+                            {isPermanentMaster ? (
+                              <span className="text-[11px] text-slate-400 italic">Fixo Master</span>
+                            ) : (
+                              <select
+                                value={currentRole}
+                                onChange={(e) =>
+                                  handleUpdateUserRole(
+                                    u,
+                                    e.target.value as
+                                      | 'master'
+                                      | 'intermediario'
+                                      | 'basico'
+                                      | 'totem',
+                                  )
+                                }
+                                className="px-2 py-1 text-[11px] font-semibold bg-white border border-slate-300 rounded-lg hover:border-slate-400 focus:outline-none"
+                              >
+                                <option value="master">Promover a Master</option>
+                                <option value="intermediario">Intermediário (RH)</option>
+                                <option value="basico">Básico (Colaborador)</option>
+                                <option value="totem">Totem (Terminal)</option>
+                              </select>
+                            )}
+
+                            <button
+                              onClick={() => handleToggleUserVerified(u)}
+                              disabled={isPermanentMaster}
+                              className="px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors disabled:opacity-40"
+                              title={u.verified ? 'Desativar usuário' : 'Ativar usuário'}
+                            >
+                              {u.verified ? 'Desativar' : 'Ativar'}
+                            </button>
+                            <button
+                              onClick={() => {
+                                setSelectedUserForReset(u)
+                                setNewPasswordValue('')
+                                setNewPasswordValue('')
+                                setResetModalOpen(true)
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                              title="Redefinir senha de acesso"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              <span>Senha</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>
@@ -1975,6 +2175,42 @@ export default function Admin() {
                   minLength={8}
                   required
                 />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nível de Perfil *
+                  </label>
+                  <select
+                    value={newUserRole}
+                    onChange={(e) => setNewUserRole(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none font-medium"
+                  >
+                    <option value="master">Master (Total)</option>
+                    <option value="intermediario">Intermediário (RH)</option>
+                    <option value="basico">Básico (Colaborador)</option>
+                    <option value="totem">Totem (Terminal Quiosque)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Vincular a Colaborador
+                  </label>
+                  <select
+                    value={newUserFuncionarioId}
+                    onChange={(e) => setNewUserFuncionarioId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none"
+                  >
+                    <option value="">Nenhum (ou definir depois)</option>
+                    {funcionarios.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.nome}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="pt-2 flex items-center justify-end gap-2">

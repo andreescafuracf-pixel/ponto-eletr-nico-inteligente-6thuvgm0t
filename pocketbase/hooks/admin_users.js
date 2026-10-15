@@ -1,26 +1,52 @@
 // Route hook: POST /backend/v1/admin/users
-// Manage system users (create, list, reset password, update)
+// Manage system users (create, list, reset password, update role, update status, link employee)
 routerAdd('POST', '/backend/v1/admin/users', (e) => {
   const auth = e.auth
   if (!auth) {
     return e.json(401, { message: 'Acesso negado. Usuário não autenticado.' })
   }
 
+  const callerEmail = (auth.getString('email') || '').toLowerCase()
+  const callerRole = auth.getString('role') || 'basico'
+  const isCallerMaster =
+    callerRole === 'master' ||
+    callerRole === 'admin' ||
+    callerEmail === 'andre_scafuracf@hotmail.com'
+
   const info = e.requestInfo()
   const body = info.body || {}
   const action = body.action || 'list'
 
+  // Apenas master pode listar e gerenciar permissões de usuários
+  if (!isCallerMaster) {
+    return e.json(403, {
+      message:
+        'Apenas usuários com perfil Master têm acesso ao gerenciamento de usuários e permissões.',
+    })
+  }
+
   if (action === 'list') {
     try {
-      const records = $app.findRecordsByFilter('_pb_users_auth_', '', '-created', 100, 0)
+      const records = $app.findRecordsByFilter('_pb_users_auth_', '', '-created', 200, 0)
       const list = []
       for (let i = 0; i < records.length; i++) {
         const r = records[i]
+        let role = r.getString('role') || 'basico'
+        // Normalização de legados
+        if (
+          role === 'admin' ||
+          r.getString('email').toLowerCase() === 'andre_scafuracf@hotmail.com'
+        ) {
+          role = 'master'
+        } else if (role === 'usuario') {
+          role = 'basico'
+        }
         list.push({
           id: r.id,
           email: r.getString('email'),
           name: r.getString('name'),
-          role: r.getString('role') || 'usuario',
+          role: role,
+          funcionario_id: r.getString('funcionario_id') || '',
           verified: r.getBool('verified'),
           created: r.getString('created'),
           updated: r.getString('updated'),
@@ -36,6 +62,16 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
     const email = (body.email || '').trim().toLowerCase()
     const password = body.password || ''
     const name = (body.name || '').trim()
+    let chosenRole = body.role || 'basico'
+    const funcionarioId = body.funcionario_id || ''
+
+    if (
+      ['master', 'intermediario', 'basico', 'totem', 'admin', 'usuario'].indexOf(chosenRole) === -1
+    ) {
+      chosenRole = 'basico'
+    }
+    if (chosenRole === 'admin') chosenRole = 'master'
+    if (chosenRole === 'usuario') chosenRole = 'basico'
 
     if (!email) {
       return e.json(400, { message: 'E-mail é obrigatório.' })
@@ -54,13 +90,15 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
     try {
       const usersCol = $app.findCollectionByNameOrId('_pb_users_auth_')
       const newRec = new Record(usersCol)
-      const role = body.role === 'admin' ? 'admin' : 'usuario'
 
       newRec.setEmail(email)
       newRec.setPassword(password)
       newRec.setVerified(body.verified !== false)
       newRec.set('name', name || email.split('@')[0])
-      newRec.set('role', role)
+      newRec.set('role', chosenRole)
+      if (funcionarioId) {
+        newRec.set('funcionario_id', funcionarioId)
+      }
       $app.save(newRec)
 
       return e.json(200, {
@@ -69,12 +107,90 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
           id: newRec.id,
           email: newRec.getString('email'),
           name: newRec.getString('name'),
-          role: newRec.getString('role') || 'usuario',
+          role: newRec.getString('role') || 'basico',
+          funcionario_id: newRec.getString('funcionario_id') || '',
           verified: newRec.getBool('verified'),
         },
       })
     } catch (createErr) {
       return e.json(500, { message: 'Falha ao criar usuário: ' + String(createErr) })
+    }
+  }
+
+  // Alterar Perfil (Promover / Rebaixar) - somente Master pode alterar, e nunca pode rebaixar a si mesmo
+  if (action === 'update_role') {
+    const targetUserId = body.user_id
+    let newRole = body.role
+
+    if (!targetUserId) {
+      return e.json(400, { message: 'user_id é obrigatório.' })
+    }
+
+    if (['master', 'intermediario', 'basico', 'totem'].indexOf(newRole) === -1) {
+      return e.json(400, {
+        message: 'Perfil inválido. Deve ser master, intermediario, basico ou totem.',
+      })
+    }
+
+    // Regra crítica: usuário não pode alterar/rebaixar a si mesmo para não perder acesso
+    if (targetUserId === auth.id) {
+      return e.json(400, {
+        message: 'Você não pode alterar o seu próprio perfil para evitar perda de acesso.',
+      })
+    }
+
+    try {
+      const userRec = $app.findRecordById('_pb_users_auth_', targetUserId)
+
+      // Se for o andre_scafuracf@hotmail.com, proteger contra rebaixamento acidental
+      if (
+        userRec.getString('email').toLowerCase() === 'andre_scafuracf@hotmail.com' &&
+        newRole !== 'master'
+      ) {
+        return e.json(400, {
+          message: 'O usuário mestre principal do sistema não pode ser rebaixado.',
+        })
+      }
+
+      userRec.set('role', newRole)
+      $app.save(userRec)
+
+      return e.json(200, {
+        message: 'Perfil atualizado com sucesso.',
+        user: {
+          id: userRec.id,
+          email: userRec.getString('email'),
+          name: userRec.getString('name'),
+          role: newRole,
+          funcionario_id: userRec.getString('funcionario_id') || '',
+        },
+      })
+    } catch (err) {
+      return e.json(404, {
+        message: 'Usuário não encontrado ou erro ao atualizar perfil: ' + String(err),
+      })
+    }
+  }
+
+  // Vincular funcionário cadastrado ao usuário (usado para perfil Básico ver seu próprio espelho)
+  if (action === 'link_funcionario') {
+    const userId = body.user_id
+    const funcionarioId = body.funcionario_id || ''
+
+    if (!userId) {
+      return e.json(400, { message: 'user_id é obrigatório.' })
+    }
+
+    try {
+      const userRec = $app.findRecordById('_pb_users_auth_', userId)
+      userRec.set('funcionario_id', funcionarioId)
+      $app.save(userRec)
+      return e.json(200, {
+        message: 'Vínculo de funcionário atualizado com sucesso.',
+        funcionario_id: funcionarioId,
+      })
+    } catch (err) {
+      return e.json(404, { message: 'Usuário não encontrado.' })
     }
   }
 
@@ -103,6 +219,10 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
     const userId = body.user_id
     if (!userId) {
       return e.json(400, { message: 'user_id é obrigatório.' })
+    }
+
+    if (userId === auth.id) {
+      return e.json(400, { message: 'Você não pode desativar a sua própria conta.' })
     }
 
     try {

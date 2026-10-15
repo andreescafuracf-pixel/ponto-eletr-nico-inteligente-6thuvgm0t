@@ -40,7 +40,7 @@ function getAvatarColor(name: string): string {
 }
 
 export default function Funcionarios() {
-  const { isAuthenticated, isLoading: authLoading, token } = useAuth()
+  const { isAuthenticated, isLoading: authLoading, token, isMaster } = useAuth()
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
   const [loading, setLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -131,6 +131,13 @@ export default function Funcionarios() {
 
   // Toggle active status
   const handleToggleStatus = async (func: Funcionario) => {
+    if (!isMaster) {
+      alert(
+        'Sem permissão para esta ação. Apenas o perfil Master pode desativar ou reativar colaboradores.',
+      )
+      return
+    }
+
     const nextStatus = !func.ativo
     const confirmText = nextStatus
       ? `Deseja reativar o acesso de ${func.nome}?`

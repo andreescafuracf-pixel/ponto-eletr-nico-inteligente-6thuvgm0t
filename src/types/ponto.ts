@@ -52,13 +52,14 @@ export interface PendingClockIn {
   created_at: number
 }
 
-export type UserRole = 'admin' | 'usuario'
+export type UserRole = 'master' | 'intermediario' | 'basico' | 'totem' | 'admin' | 'usuario'
 
 export interface SystemUser {
   id: string
   email: string
   name?: string
   role?: UserRole
+  funcionario_id?: string
   verified: boolean
   created: string
   updated?: string
@@ -69,4 +70,6 @@ export interface TotemDevice extends RecordModel {
   identificador: string
   localizacao?: string
   ativo: boolean
+  public_token?: string
+  token_ativo?: boolean
 }

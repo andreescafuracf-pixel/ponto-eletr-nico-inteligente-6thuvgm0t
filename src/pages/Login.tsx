@@ -1,15 +1,26 @@
-import { useState, type FormEvent } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useState, useEffect, type FormEvent } from 'react'
+import { useNavigate, Link, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import pb from '@/lib/pocketbase/client'
 import { Fingerprint, Lock, Mail, ArrowRight, Loader2, AlertCircle } from 'lucide-react'
 
 export default function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const perfilParam = searchParams.get('perfil')
+
   const [email, setEmail] = useState('andre_scafuracf@hotmail.com')
   const [password, setPassword] = useState('Skip@Pass')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+
+  // Se veio com query ?perfil=totem, preencher sugestão se aplicável
+  useEffect(() => {
+    if (perfilParam === 'totem' && email === 'andre_scafuracf@hotmail.com') {
+      setEmail('totem@pontointel.com.br')
+    }
+  }, [perfilParam])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -18,7 +29,16 @@ export default function Login() {
 
     try {
       await login(email, password)
-      navigate('/')
+      // Redireciona com base no perfil do usuário logado
+      const rawUserRole = ((pb.authStore.record as any)?.role || '').toLowerCase()
+      const rawEmail = (pb.authStore.record?.email || '').toLowerCase()
+
+      if (rawUserRole === 'basico' && rawEmail !== 'andre_scafuracf@hotmail.com') {
+        navigate('/meu-ponto')
+      } else {
+        // master, intermediario ou totem vão para a tela inicial (Totem)
+        navigate('/')
+      }
     } catch (err: unknown) {
       console.error(err)
       setError('E-mail ou senha inválidos. Por favor, tente novamente.')

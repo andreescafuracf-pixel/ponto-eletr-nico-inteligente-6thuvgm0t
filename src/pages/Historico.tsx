@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import pb from '@/lib/pocketbase/client'
+import { useAuth } from '@/contexts/AuthContext'
 import { useRealtime } from '@/hooks/use-realtime'
 import { Link } from 'react-router-dom'
 import type { PontoLog, Funcionario, PontoTipo, TotemDevice } from '@/types/ponto'
@@ -42,6 +43,7 @@ import {
 } from 'lucide-react'
 
 export default function Historico() {
+  const { isMaster } = useAuth()
   const [logs, setLogs] = useState<PontoLog[]>([])
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
   const [totemsList, setTotemsList] = useState<TotemDevice[]>([])
@@ -631,14 +633,23 @@ export default function Historico() {
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      <Link
-                        to={`/admin?tab=lancamentos&funcionario=${log.funcionario_id}&data=${dateStr}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
-                        title="Corrigir ou lançar batida para este colaborador"
-                      >
-                        <FileEdit className="w-3 h-3" />
-                        <span>Corrigir</span>
-                      </Link>
+                      {isMaster ? (
+                        <Link
+                          to={`/admin?tab=lancamentos&funcionario=${log.funcionario_id}&data=${dateStr}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                          title="Corrigir ou lançar batida para este colaborador"
+                        >
+                          <FileEdit className="w-3 h-3" />
+                          <span>Corrigir</span>
+                        </Link>
+                      ) : (
+                        <span
+                          className="text-[11px] text-slate-400 italic cursor-not-allowed"
+                          title="Apenas perfil Master pode editar ou corrigir batidas"
+                        >
+                          Leitura
+                        </span>
+                      )}
                     </td>
                   </tr>
                 )
@@ -726,13 +737,17 @@ export default function Historico() {
                   <span className="text-[10px] text-slate-400">
                     {log.origem_registro === 'manual' ? 'Lançamento Manual' : 'Automático'}
                   </span>
-                  <Link
-                    to={`/admin?tab=lancamentos&funcionario=${log.funcionario_id}&data=${dateStr}`}
-                    className="text-[11px] font-semibold text-teal-700 hover:underline flex items-center gap-1"
-                  >
-                    <FileEdit className="w-3 h-3" />
-                    <span>Corrigir batida</span>
-                  </Link>
+                  {isMaster ? (
+                    <Link
+                      to={`/admin?tab=lancamentos&funcionario=${log.funcionario_id}&data=${dateStr}`}
+                      className="text-[11px] font-semibold text-teal-700 hover:underline flex items-center gap-1"
+                    >
+                      <FileEdit className="w-3 h-3" />
+                      <span>Corrigir batida</span>
+                    </Link>
+                  ) : (
+                    <span className="text-[10px] text-slate-400 italic">Somente leitura</span>
+                  )}
                 </div>
               </div>
             )

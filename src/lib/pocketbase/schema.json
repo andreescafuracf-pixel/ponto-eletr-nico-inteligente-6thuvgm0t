@@ -1,14 +1,14 @@
 {
-  "generatedAt": "2026-10-06T15:38:35.081Z",
+  "generatedAt": "2026-10-15T20:21:27.754Z",
   "collections": [
     {
       "name": "users",
       "type": "auth",
       "apiRules": {
-        "list": "id = @request.auth.id",
-        "view": "id = @request.auth.id",
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
         "create": "",
-        "update": "id = @request.auth.id",
+        "update": "@request.auth.id != '' && id = @request.auth.id && @request.body.role:changed = false",
         "delete": "id = @request.auth.id"
       },
       "fields": [
@@ -43,7 +43,14 @@
           "type": "select",
           "required": false,
           "system": false,
-          "selectValues": ["admin", "usuario"]
+          "selectValues": ["master", "intermediario", "basico", "totem", "admin", "usuario"]
+        },
+        {
+          "name": "funcionario_id",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "funcionarios"
         }
       ],
       "indexes": [
@@ -57,9 +64,9 @@
       "apiRules": {
         "list": "@request.auth.id != ''",
         "view": "@request.auth.id != ''",
-        "create": "@request.auth.id != ''",
-        "update": "@request.auth.id != ''",
-        "delete": "@request.auth.id != ''"
+        "create": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.role = 'intermediario' || @request.auth.email = 'andre_scafuracf@hotmail.com')",
+        "update": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.role = 'intermediario' || @request.auth.email = 'andre_scafuracf@hotmail.com')",
+        "delete": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.email = 'andre_scafuracf@hotmail.com')"
       },
       "fields": [
         {
@@ -155,11 +162,11 @@
       "name": "ponto_logs",
       "type": "base",
       "apiRules": {
-        "list": "@request.auth.id != ''",
-        "view": "@request.auth.id != ''",
+        "list": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.role = 'intermediario' || @request.auth.role = 'totem' || @request.auth.email = 'andre_scafuracf@hotmail.com' || (@request.auth.role = 'basico' && (@request.auth.funcionario_id = '' || funcionario_id = @request.auth.funcionario_id)))",
+        "view": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.role = 'intermediario' || @request.auth.role = 'totem' || @request.auth.email = 'andre_scafuracf@hotmail.com' || (@request.auth.role = 'basico' && (@request.auth.funcionario_id = '' || funcionario_id = @request.auth.funcionario_id)))",
         "create": "@request.auth.id != ''",
-        "update": "@request.auth.id != ''",
-        "delete": "@request.auth.id != ''"
+        "update": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.email = 'andre_scafuracf@hotmail.com')",
+        "delete": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.email = 'andre_scafuracf@hotmail.com')"
       },
       "fields": [
         {
@@ -308,6 +315,18 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "public_token",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "token_ativo",
+          "type": "bool",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": ["CREATE UNIQUE INDEX idx_totems_identificador ON totems (identificador)"]
