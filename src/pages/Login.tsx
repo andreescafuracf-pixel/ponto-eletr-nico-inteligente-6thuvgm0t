@@ -1,26 +1,46 @@
 import { useState, useEffect, type FormEvent } from 'react'
-import { useNavigate, Link, useSearchParams } from 'react-router-dom'
+import { useNavigate, Link, useSearchParams, useParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import pb from '@/lib/pocketbase/client'
 import { Fingerprint, Lock, Mail, ArrowRight, Loader2, AlertCircle } from 'lucide-react'
 
 export default function Login() {
-  const { login } = useAuth()
+  const { login, loginWithTotemToken } = useAuth()
   const navigate = useNavigate()
+  const params = useParams<{ token?: string }>()
   const [searchParams] = useSearchParams()
   const perfilParam = searchParams.get('perfil')
+  const tokenParam = params.token || searchParams.get('token') || searchParams.get('k')
 
   const [email, setEmail] = useState('andre_scafuracf@hotmail.com')
   const [password, setPassword] = useState('Skip@Pass')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+  const [autoLoggingIn, setAutoLoggingIn] = useState(false)
 
-  // Se veio com query ?perfil=totem, preencher sugestão se aplicável
+  // Se veio com token na query (/login?token=... ou /login?perfil=totem&token=...), fazer auto-login imediato
   useEffect(() => {
+    if (tokenParam) {
+      setAutoLoggingIn(true)
+      setIsLoading(true)
+      loginWithTotemToken(tokenParam)
+        .then(() => {
+          // Entra direto no modo totem (rota /)
+          navigate('/', { replace: true })
+        })
+        .catch((err: any) => {
+          console.error('Falha no auto-login do totem:', err)
+          setError(err.message || 'Link de acesso do totem inválido ou revogado.')
+          setAutoLoggingIn(false)
+          setIsLoading(false)
+        })
+      return
+    }
+
     if (perfilParam === 'totem' && email === 'andre_scafuracf@hotmail.com') {
       setEmail('totem@pontointel.com.br')
     }
-  }, [perfilParam])
+  }, [tokenParam, perfilParam, loginWithTotemToken, navigate, email])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -62,6 +82,18 @@ export default function Login() {
             Acesse o terminal e painel de gestão corporativa
           </p>
         </div>
+
+        {autoLoggingIn && (
+          <div className="mb-6 p-4 bg-teal-50 border border-teal-200 rounded-xl text-teal-800 text-xs flex items-center gap-3">
+            <Loader2 className="w-5 h-5 text-teal-600 animate-spin flex-shrink-0" />
+            <div>
+              <p className="font-bold">Autenticando Terminal Totem...</p>
+              <p className="text-[11px] text-teal-600">
+                Acessando modo quiosque automaticamente via link direto.
+              </p>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="mb-6 p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-rose-700 text-xs flex items-center gap-2.5">

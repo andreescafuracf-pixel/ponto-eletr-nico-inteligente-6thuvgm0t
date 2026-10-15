@@ -28,6 +28,7 @@ interface AuthContextType {
   pendingCount: number
   refreshPendingCount: () => Promise<void>
   login: (email: string, pass: string) => Promise<void>
+  loginWithTotemToken: (token: string) => Promise<RecordModel>
   logout: () => void
 }
 
@@ -134,6 +135,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(pb.authStore.token)
   }
 
+  const loginWithTotemToken = async (totemToken: string): Promise<RecordModel> => {
+    const res = await fetch(`${pb.baseUrl}/backend/v1/totem/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: totemToken }),
+    })
+
+    const data = await res.json()
+    if (!res.ok || !data.token || !data.record) {
+      throw new Error(data.message || 'Falha ao autenticar totem com o token fornecido.')
+    }
+
+    // Salva o token JWT retornado no authStore do PocketBase (troca qualquer sessão anterior)
+    pb.authStore.save(data.token, data.record)
+    setUser(pb.authStore.record)
+    setToken(pb.authStore.token)
+    return data.record
+  }
+
   const logout = () => {
     pb.authStore.clear()
     setUser(null)
@@ -164,6 +184,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         pendingCount,
         refreshPendingCount,
         login,
+        loginWithTotemToken,
         logout,
       }}
     >

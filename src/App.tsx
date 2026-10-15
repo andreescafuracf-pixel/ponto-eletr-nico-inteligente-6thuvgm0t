@@ -39,8 +39,10 @@ const App = () => (
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/verify-email" element={<VerifyEmail />} />
           <Route path="/confirm-email-change" element={<ConfirmEmailChange />} />
-          <Route path="/totem/:token" element={<TotemPublico />} />
-          <Route path="/totem" element={<TotemPublico />} />
+          <Route path="/totem/:token" element={<Login />} />
+          <Route path="/totem" element={<Login />} />
+          <Route path="/totem-publico/:token" element={<TotemPublico />} />
+          <Route path="/totem-publico" element={<TotemPublico />} />
 
           {/* Protected Routes wrapped in Main Layout */}
           <Route element={<ProtectedRoute />}>

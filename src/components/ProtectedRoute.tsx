@@ -1,8 +1,7 @@
-import { Navigate, Outlet } from 'react-router-dom'
+import { useState, useEffect, type ReactNode } from 'react'
+import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth, type AccessLevel } from '@/contexts/AuthContext'
 import { Loader2, ShieldAlert } from 'lucide-react'
-
-import type { ReactNode } from 'react'
 
 interface ProtectedRouteProps {
   allowedRoles?: AccessLevel[]
@@ -15,9 +14,31 @@ export default function ProtectedRoute({
   redirectTo,
   children,
 }: ProtectedRouteProps = {}) {
-  const { isAuthenticated, isLoading, accessLevel } = useAuth()
+  const { isAuthenticated, isLoading, accessLevel, loginWithTotemToken } = useAuth()
+  const location = useLocation()
+  const [checkingToken, setCheckingToken] = useState(false)
 
-  if (isLoading) {
+  // Suporte a token de totem direto em rota protegida (ex: /?token=... ou /totem?token=...)
+  useEffect(() => {
+    const searchParams = new URLSearchParams(location.search)
+    const tokenParam = searchParams.get('token') || searchParams.get('k')
+    if (tokenParam) {
+      setCheckingToken(true)
+      loginWithTotemToken(tokenParam)
+        .then(() => {
+          // Remove o token da URL da barra de endereços para não ficar exposto
+          window.history.replaceState({}, '', location.pathname)
+        })
+        .catch((err) => {
+          console.error('Falha ao autenticar totem via token:', err)
+        })
+        .finally(() => {
+          setCheckingToken(false)
+        })
+    }
+  }, [location.search, location.pathname, loginWithTotemToken])
+
+  if (isLoading || checkingToken) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F5F7FA]">
         <div className="flex flex-col items-center gap-3">

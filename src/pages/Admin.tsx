@@ -39,6 +39,9 @@ import {
   Layers,
   CheckSquare,
   Monitor,
+  Copy,
+  Check,
+  Link as LinkIcon,
 } from 'lucide-react'
 import { ManualFullDayTab } from '@/components/admin/ManualFullDayTab'
 import { ManualFillMissingTab } from '@/components/admin/ManualFillMissingTab'
@@ -549,6 +552,118 @@ export default function Admin() {
       }
     } catch (err) {
       console.warn('Erro ao vincular colaborador:', err)
+    }
+  }
+
+  const [copiedTokenUserId, setCopiedTokenUserId] = useState<string | null>(null)
+  const [copiedTotemDeviceId, setCopiedTotemDeviceId] = useState<string | null>(null)
+
+  const copyToClipboard = async (text: string, identifier: string, type: 'user' | 'totem') => {
+    try {
+      await navigator.clipboard.writeText(text)
+      if (type === 'user') {
+        setCopiedTokenUserId(identifier)
+        setTimeout(() => setCopiedTokenUserId(null), 2500)
+      } else {
+        setCopiedTotemDeviceId(identifier)
+        setTimeout(() => setCopiedTotemDeviceId(null), 2500)
+      }
+    } catch (_) {
+      // Fallback manual se clipboard bloqueado
+      prompt('Copie o link abaixo para o terminal:', text)
+    }
+  }
+
+  const handleRegenerateUserTotemToken = async (targetUser: SystemUser) => {
+    if (
+      !confirm(
+        `Deseja gerar um novo link de auto-login para "${targetUser.name || targetUser.email}"? O link anterior deixará de funcionar imediatamente.`,
+      )
+    ) {
+      return
+    }
+
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'regenerate_totem_token',
+          user_id: targetUser.id,
+        }),
+      })
+
+      const data = await res.json()
+      if (res.ok) {
+        fetchUsers()
+      } else {
+        alert(data.message || 'Falha ao regenerar link do totem.')
+      }
+    } catch (err: any) {
+      alert('Erro ao regenerar link: ' + err.message)
+    }
+  }
+
+  const handleRevokeUserTotemToken = async (targetUser: SystemUser) => {
+    if (
+      !confirm(
+        `Revogar o link de auto-login de "${targetUser.name || targetUser.email}"? O terminal não conseguirá mais entrar automaticamente.`,
+      )
+    ) {
+      return
+    }
+
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/admin/users`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'revoke_totem_token',
+          user_id: targetUser.id,
+        }),
+      })
+
+      const data = await res.json()
+      if (res.ok) {
+        fetchUsers()
+      } else {
+        alert(data.message || 'Falha ao revogar link do totem.')
+      }
+    } catch (err: any) {
+      alert('Erro ao revogar link: ' + err.message)
+    }
+  }
+
+  const handleManageTotemDeviceToken = async (
+    totemId: string,
+    action: 'regenerate' | 'revoke' | 'reactivate',
+  ) => {
+    try {
+      const res = await fetch(`${pb.baseUrl}/backend/v1/totem/manage`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pb.authStore.token ? { Authorization: `Bearer ${pb.authStore.token}` } : {}),
+        },
+        body: JSON.stringify({
+          action,
+          totem_id: totemId,
+        }),
+      })
+      const data = await res.json()
+      if (res.ok) {
+        loadCommonData()
+      } else {
+        alert(data.message || 'Erro ao gerenciar terminal.')
+      }
+    } catch (err: any) {
+      alert('Erro ao gerenciar terminal: ' + err.message)
     }
   }
 
@@ -1229,6 +1344,7 @@ export default function Admin() {
                   <th className="py-3.5 px-4">Nome do Totem</th>
                   <th className="py-3.5 px-4">Identificador Único</th>
                   <th className="py-3.5 px-4">Localização / Setor</th>
+                  <th className="py-3.5 px-4">Link Direto Autenticado</th>
                   <th className="py-3.5 px-4 text-center">Status</th>
                   <th className="py-3.5 px-4 text-right">Ações</th>
                 </tr>
@@ -1236,68 +1352,138 @@ export default function Admin() {
               <tbody className="divide-y divide-slate-100">
                 {totemsList.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="py-12 text-center text-slate-400">
+                    <td colSpan={6} className="py-12 text-center text-slate-400">
                       Nenhum totem cadastrado.
                     </td>
                   </tr>
                 ) : (
-                  totemsList.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 font-bold flex items-center justify-center text-xs">
-                            <Monitor className="w-4 h-4" />
+                  totemsList.map((t) => {
+                    const token = t.public_token || ''
+                    const fullLink = token ? `${window.location.origin}/totem?token=${token}` : ''
+                    const isCopied = copiedTotemDeviceId === t.id
+
+                    return (
+                      <tr key={t.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200 text-teal-700 font-bold flex items-center justify-center text-xs">
+                              <Monitor className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <span className="font-bold text-slate-900 block">{t.nome}</span>
+                              <span className="text-[10px] text-slate-400">
+                                Cadastrado em {new Date(t.created).toLocaleDateString('pt-BR')}
+                              </span>
+                            </div>
                           </div>
-                          <div>
-                            <span className="font-bold text-slate-900 block">{t.nome}</span>
-                            <span className="text-[10px] text-slate-400">
-                              Cadastrado em {new Date(t.created).toLocaleDateString('pt-BR')}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono font-bold text-slate-700 text-xs">
+                          {t.identificador}
+                        </td>
+                        <td className="py-3.5 px-4 text-slate-600">
+                          {t.localizacao || 'Não especificada'}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          {token && t.token_ativo !== false ? (
+                            <div className="flex items-center gap-2 max-w-xs">
+                              <div className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] font-mono text-slate-600 truncate select-all">
+                                {fullLink}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(fullLink, t.id, 'totem')}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all flex-shrink-0 ${
+                                  isCopied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100'
+                                }`}
+                                title="Copiar link direto para o navegador do terminal"
+                              >
+                                {isCopied ? (
+                                  <>
+                                    <Check className="w-3 h-3" />
+                                    <span>Copiado!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copiar</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-rose-500 font-semibold italic">
+                              Link revogado ou inativo
                             </span>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-slate-700 text-xs">
-                        {t.identificador}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-600">
-                        {t.localizacao || 'Não especificada'}
-                      </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            t.ativo
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border border-slate-200'
-                          }`}
-                        >
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
                           <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              t.ativo ? 'bg-emerald-500' : 'bg-slate-400'
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              t.ativo
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
                             }`}
-                          />
-                          <span>{t.ativo ? 'Ativo' : 'Inativo'}</span>
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={async () => {
-                            if (confirm(`Remover totem "${t.nome}"?`)) {
-                              try {
-                                await pb.collection('totems').delete(t.id)
-                                loadCommonData()
-                              } catch (err: any) {
-                                alert('Erro ao excluir totem: ' + err.message)
-                              }
-                            }
-                          }}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
-                          title="Excluir totem"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                t.ativo ? 'bg-emerald-500' : 'bg-slate-400'
+                              }`}
+                            />
+                            <span>{t.ativo ? 'Ativo' : 'Inativo'}</span>
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleManageTotemDeviceToken(t.id, 'regenerate')}
+                              className="px-2 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                              title="Regenerar token e invalidar link anterior"
+                            >
+                              Regenerar Link
+                            </button>
+                            {t.token_ativo !== false ? (
+                              <button
+                                type="button"
+                                onClick={() => handleManageTotemDeviceToken(t.id, 'revoke')}
+                                className="px-2 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors border border-rose-200"
+                                title="Revogar acesso do terminal"
+                              >
+                                Revogar
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleManageTotemDeviceToken(t.id, 'reactivate')}
+                                className="px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors border border-emerald-200"
+                                title="Reativar link"
+                              >
+                                Reativar
+                              </button>
+                            )}
+                            <button
+                              onClick={async () => {
+                                if (confirm(`Remover totem "${t.nome}"?`)) {
+                                  try {
+                                    await pb.collection('totems').delete(t.id)
+                                    loadCommonData()
+                                  } catch (err: any) {
+                                    alert('Erro ao excluir totem: ' + err.message)
+                                  }
+                                }
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
+                              title="Excluir totem"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
               </tbody>
             </table>
@@ -1506,6 +1692,7 @@ export default function Admin() {
                   <th className="py-3.5 px-4">E-mail</th>
                   <th className="py-3.5 px-4">Perfil Atual</th>
                   <th className="py-3.5 px-4">Colaborador Vinculado</th>
+                  <th className="py-3.5 px-4">Link Direto (Totem)</th>
                   <th className="py-3.5 px-4">Status</th>
                   <th className="py-3.5 px-4 text-right">Alterar Nível / Ações</th>
                 </tr>
@@ -1513,13 +1700,13 @@ export default function Admin() {
               <tbody className="divide-y divide-slate-100">
                 {loadingUsers ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-slate-400">
+                    <td colSpan={7} className="py-12 text-center text-slate-400">
                       Carregando usuários do sistema...
                     </td>
                   </tr>
                 ) : usersList.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-12 text-center text-slate-400">
+                    <td colSpan={7} className="py-12 text-center text-slate-400">
                       Nenhum usuário cadastrado.
                     </td>
                   </tr>
@@ -1562,7 +1749,12 @@ export default function Admin() {
                     }
                     const badge = roleBadgeStyles[currentRole] || roleBadgeStyles.basico
 
-                    const linkedFunc = funcionarios.find((f) => f.id === u.funcionario_id)
+                    const isTotemUser = currentRole === 'totem'
+                    const totemToken = u.totem_token || ''
+                    const fullTotemUrl = totemToken
+                      ? `${window.location.origin}/totem?token=${totemToken}`
+                      : ''
+                    const isCopied = copiedTokenUserId === u.id
 
                     return (
                       <tr key={u.id} className="hover:bg-slate-50 transition-colors">
@@ -1595,19 +1787,69 @@ export default function Admin() {
                           </span>
                         </td>
                         <td className="py-3.5 px-4">
-                          <select
-                            value={u.funcionario_id || ''}
-                            onChange={(e) => handleLinkFuncionario(u, e.target.value)}
-                            className="px-2 py-1 text-[11px] bg-slate-50 border border-slate-300 rounded-lg max-w-[160px] truncate focus:bg-white focus:outline-none"
-                            title="Vincule a um colaborador para que o perfil Básico veja seu espelho"
-                          >
-                            <option value="">Nenhum vinculado</option>
-                            {funcionarios.map((f) => (
-                              <option key={f.id} value={f.id}>
-                                {f.nome} ({f.matricula})
-                              </option>
-                            ))}
-                          </select>
+                          {isTotemUser ? (
+                            <span className="text-[11px] text-slate-400 italic">
+                              Terminal Compartilhado
+                            </span>
+                          ) : (
+                            <select
+                              value={u.funcionario_id || ''}
+                              onChange={(e) => handleLinkFuncionario(u, e.target.value)}
+                              className="px-2 py-1 text-[11px] bg-slate-50 border border-slate-300 rounded-lg max-w-[160px] truncate focus:bg-white focus:outline-none"
+                              title="Vincule a um colaborador para que o perfil Básico veja seu espelho"
+                            >
+                              <option value="">Nenhum vinculado</option>
+                              {funcionarios.map((f) => (
+                                <option key={f.id} value={f.id}>
+                                  {f.nome} ({f.matricula})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          {isTotemUser ? (
+                            totemToken ? (
+                              <div className="flex items-center gap-2 max-w-xs">
+                                <div className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-[11px] font-mono text-slate-600 truncate select-all">
+                                  {fullTotemUrl}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => copyToClipboard(fullTotemUrl, u.id, 'user')}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-all flex-shrink-0 ${
+                                    isCopied
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-teal-50 text-teal-700 border border-teal-200 hover:bg-teal-100'
+                                  }`}
+                                  title="Copiar link direto para atalho do navegador"
+                                >
+                                  {isCopied ? (
+                                    <>
+                                      <Check className="w-3 h-3" />
+                                      <span>Copiado!</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copiar</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRegenerateUserTotemToken(u)}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200 flex items-center gap-1"
+                              >
+                                <LinkIcon className="w-3 h-3" />
+                                <span>Gerar Link Direto</span>
+                              </button>
+                            )
+                          ) : (
+                            <span className="text-[11px] text-slate-300">—</span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4">
                           <span
@@ -1627,6 +1869,30 @@ export default function Admin() {
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <div className="flex items-center justify-end gap-2 flex-wrap">
+                            {/* Ações específicas para usuário Totem */}
+                            {isTotemUser && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRegenerateUserTotemToken(u)}
+                                  className="px-2 py-1 text-[11px] font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors border border-teal-200"
+                                  title="Regenerar token e invalidar link antigo"
+                                >
+                                  Regenerar Link
+                                </button>
+                                {totemToken && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRevokeUserTotemToken(u)}
+                                    className="px-2 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors border border-rose-200"
+                                    title="Revogar link de auto-login do totem"
+                                  >
+                                    Revogar Link
+                                  </button>
+                                )}
+                              </>
+                            )}
+
                             {/* Seletor rápido de Perfil */}
                             {isPermanentMaster ? (
                               <span className="text-[11px] text-slate-400 italic">Fixo Master</span>
@@ -1663,7 +1929,6 @@ export default function Admin() {
                             <button
                               onClick={() => {
                                 setSelectedUserForReset(u)
-                                setNewPasswordValue('')
                                 setNewPasswordValue('')
                                 setResetModalOpen(true)
                               }}

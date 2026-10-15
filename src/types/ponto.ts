@@ -60,6 +60,7 @@ export interface SystemUser {
   name?: string
   role?: UserRole
   funcionario_id?: string
+  totem_token?: string
   verified: boolean
   created: string
   updated?: string

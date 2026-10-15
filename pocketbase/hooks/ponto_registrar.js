@@ -286,6 +286,81 @@ routerAdd('POST', '/backend/v1/totem/validate', (e) => {
   }
 })
 
+// Route hook: POST /backend/v1/totem/login
+// Realiza o auto-login seguro com base no totem_token do usuário totem.
+// Retorna o token JWT de autenticação do PocketBase e o registro do usuário para hidratar o pb.authStore.
+routerAdd('POST', '/backend/v1/totem/login', (e) => {
+  const info = e.requestInfo()
+  const body = info.body || {}
+  const rawToken = (body.token || '').trim()
+
+  if (!rawToken) {
+    return e.json(400, { message: 'Token de totem é obrigatório.' })
+  }
+
+  // 1. Tentar encontrar usuário com role 'totem' que possua esse totem_token
+  let totemUser = null
+  try {
+    totemUser = $app.findFirstRecordByData('users', 'totem_token', rawToken)
+  } catch (_) {
+    totemUser = null
+  }
+
+  // 2. Se não encontrou em users, verificar se o token é de um totem físico da coleção 'totems'
+  // Nesse caso, buscar se existe algum usuário totem padrão no sistema ou associar
+  if (!totemUser) {
+    try {
+      const totemDevice = $app.findFirstRecordByData('totems', 'public_token', rawToken)
+      if (totemDevice && totemDevice.getBool('token_ativo') && totemDevice.getBool('ativo')) {
+        // Encontrar qualquer usuário com perfil 'totem' ativo no sistema
+        const existingTotemUsers = $app.findRecordsByFilter(
+          'users',
+          "role = 'totem' && verified = true",
+          'created',
+          1,
+          0,
+        )
+        if (existingTotemUsers.length > 0) {
+          totemUser = existingTotemUsers[0]
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!totemUser) {
+    return e.json(404, { message: 'Link de acesso do totem inválido ou revogado.' })
+  }
+
+  // Validação de segurança: garantir que o usuário é do perfil 'totem' e está verificado/ativo
+  const userRole = totemUser.getString('role')
+  if (userRole !== 'totem') {
+    return e.json(403, { message: 'Este link não pertence a um terminal Totem.' })
+  }
+
+  if (!totemUser.getBool('verified')) {
+    return e.json(403, {
+      message: 'O terminal Totem vinculado a este link foi desativado pelo administrador.',
+    })
+  }
+
+  // Gerar o JWT de autenticação oficial do PocketBase para esse usuário
+  const authToken = totemUser.newAuthToken()
+
+  return e.json(200, {
+    token: authToken,
+    record: {
+      id: totemUser.id,
+      email: totemUser.getString('email'),
+      name: totemUser.getString('name'),
+      role: totemUser.getString('role'),
+      funcionario_id: totemUser.getString('funcionario_id') || '',
+      verified: totemUser.getBool('verified'),
+      created: totemUser.getString('created'),
+      updated: totemUser.getString('updated'),
+    },
+  })
+})
+
 // Route hook: POST /backend/v1/totem/manage
 // Gerar novo token ou revogar token (exclusivo para master)
 routerAdd('POST', '/backend/v1/totem/manage', (e) => {

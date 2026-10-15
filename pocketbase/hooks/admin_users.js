@@ -47,6 +47,7 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
           name: r.getString('name'),
           role: role,
           funcionario_id: r.getString('funcionario_id') || '',
+          totem_token: r.getString('totem_token') || '',
           verified: r.getBool('verified'),
           created: r.getString('created'),
           updated: r.getString('updated'),
@@ -98,6 +99,10 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
       newRec.set('role', chosenRole)
       if (funcionarioId) {
         newRec.set('funcionario_id', funcionarioId)
+      }
+      // Se for perfil totem, gerar totem_token automaticamente
+      if (chosenRole === 'totem') {
+        newRec.set('totem_token', 'totem_' + $security.randomString(32))
       }
       $app.save(newRec)
 
@@ -153,6 +158,10 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
       }
 
       userRec.set('role', newRole)
+      // Se virou totem e não tinha totem_token, gerar
+      if (newRole === 'totem' && !userRec.getString('totem_token')) {
+        userRec.set('totem_token', 'totem_' + $security.randomString(32))
+      }
       $app.save(userRec)
 
       return e.json(200, {
@@ -212,6 +221,56 @@ routerAdd('POST', '/backend/v1/admin/users', (e) => {
       return e.json(200, { message: 'Senha atualizada com sucesso.' })
     } catch (err) {
       return e.json(404, { message: 'Usuário não encontrado ou erro ao alterar senha.' })
+    }
+  }
+
+  // Regenerar token persistente de usuário totem
+  if (action === 'regenerate_totem_token') {
+    const userId = body.user_id
+    if (!userId) {
+      return e.json(400, { message: 'user_id é obrigatório.' })
+    }
+
+    try {
+      const userRec = $app.findRecordById('_pb_users_auth_', userId)
+      const uRole = userRec.getString('role')
+      if (uRole !== 'totem') {
+        return e.json(400, {
+          message: 'Apenas usuários com perfil Totem possuem token de auto-login.',
+        })
+      }
+
+      const newToken = 'totem_' + $security.randomString(32)
+      userRec.set('totem_token', newToken)
+      $app.save(userRec)
+
+      return e.json(200, {
+        message: 'Link do totem regenerado com sucesso.',
+        totem_token: newToken,
+      })
+    } catch (err) {
+      return e.json(404, { message: 'Usuário não encontrado: ' + String(err) })
+    }
+  }
+
+  // Revogar token persistente de usuário totem
+  if (action === 'revoke_totem_token') {
+    const userId = body.user_id
+    if (!userId) {
+      return e.json(400, { message: 'user_id é obrigatório.' })
+    }
+
+    try {
+      const userRec = $app.findRecordById('_pb_users_auth_', userId)
+      userRec.set('totem_token', '')
+      $app.save(userRec)
+
+      return e.json(200, {
+        message: 'Link de auto-login do totem revogado.',
+        totem_token: '',
+      })
+    } catch (err) {
+      return e.json(404, { message: 'Usuário não encontrado: ' + String(err) })
     }
   }
 
