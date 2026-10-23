@@ -139,12 +139,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const res = await fetch(`${pb.baseUrl}/backend/v1/totem/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: totemToken }),
+      body: JSON.stringify({ token: totemToken.trim() }),
     })
 
-    const data = await res.json()
+    const data = await res.json().catch(() => ({}))
     if (!res.ok || !data.token || !data.record) {
-      throw new Error(data.message || 'Falha ao autenticar totem com o token fornecido.')
+      throw new Error(data.message || 'Link de totem inválido, inativo ou revogado.')
+    }
+
+    // Se o backend retornou metadados do totem (dispositivo), persistir no localStorage
+    if (data.totem?.identificador) {
+      try {
+        localStorage.setItem('pontointel_device_origin', data.totem.identificador)
+        if (data.totem.nome) {
+          localStorage.setItem('pontointel_device_name', data.totem.nome)
+        }
+      } catch {
+        /* intentionally ignored */
+      }
     }
 
     // Salva o token JWT retornado no authStore do PocketBase (troca qualquer sessão anterior)

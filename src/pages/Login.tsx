@@ -18,11 +18,12 @@ export default function Login() {
   const [isLoading, setIsLoading] = useState(false)
   const [autoLoggingIn, setAutoLoggingIn] = useState(false)
 
-  // Se veio com token na query (/login?token=... ou /login?perfil=totem&token=...), fazer auto-login imediato
+  // Se veio com token na rota ou query (/totem/:token, /totem?token=..., /login?token=...), fazer auto-login imediato
   useEffect(() => {
     if (tokenParam) {
       setAutoLoggingIn(true)
       setIsLoading(true)
+      setError('')
       loginWithTotemToken(tokenParam)
         .then(() => {
           // Entra direto no modo totem (rota /)
@@ -40,7 +41,7 @@ export default function Login() {
     if (perfilParam === 'totem' && email === 'andre_scafuracf@hotmail.com') {
       setEmail('totem@pontointel.com.br')
     }
-  }, [tokenParam, perfilParam, loginWithTotemToken, navigate, email])
+  }, [tokenParam, perfilParam, loginWithTotemToken, navigate])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -89,7 +90,7 @@ export default function Login() {
             <div>
               <p className="font-bold">Autenticando Terminal Totem...</p>
               <p className="text-[11px] text-teal-600">
-                Acessando modo quiosque automaticamente via link direto.
+                Entrando diretamente no modo quiosque sem necessidade de login manual.
               </p>
             </div>
           </div>

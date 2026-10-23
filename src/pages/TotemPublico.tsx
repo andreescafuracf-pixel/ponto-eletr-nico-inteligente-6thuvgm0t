@@ -176,28 +176,6 @@ export default function TotemPublico() {
 
       const facing = preferredFacing || cameraFacingMode
 
-      // Se tiver token de totem do usuário (auto-login), tentar autenticar no app principal e redirecionar para /
-      // Assim o totem entra autenticado como perfil 'totem' em modo quiosque completo
-      if (token) {
-        try {
-          const authRes = await fetch(`${pb.baseUrl}/backend/v1/totem/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token }),
-          })
-          if (authRes.ok) {
-            const authData = await authRes.json()
-            if (authData.token && authData.record) {
-              pb.authStore.save(authData.token, authData.record)
-              navigate('/', { replace: true })
-              return
-            }
-          }
-        } catch (_) {
-          // prossegue para validação pública se falhar
-        }
-      }
-
       try {
         if (videoRef.current?.srcObject) {
           const stream = videoRef.current.srcObject as MediaStream

@@ -306,15 +306,35 @@ routerAdd('POST', '/backend/v1/totem/login', (e) => {
     totemUser = null
   }
 
-  // 2. Se não encontrou em users, verificar se o token é de um totem físico da coleção 'totems'
-  // Nesse caso, buscar se existe algum usuário totem padrão no sistema ou associar
+  // 2. Se não encontrou diretamente pelo totem_token de users, verificar se o token é de um totem físico da coleção 'totems'
+  let matchedDevice = null
   if (!totemUser) {
     try {
-      const totemDevice = $app.findFirstRecordByData('totems', 'public_token', rawToken)
-      if (totemDevice && totemDevice.getBool('token_ativo') && totemDevice.getBool('ativo')) {
-        // Encontrar qualquer usuário com perfil 'totem' ativo no sistema
+      matchedDevice = $app.findFirstRecordByData('totems', 'public_token', rawToken)
+    } catch (_) {
+      matchedDevice = null
+    }
+
+    if (matchedDevice) {
+      if (!matchedDevice.getBool('token_ativo') || !matchedDevice.getBool('ativo')) {
+        return e.json(403, {
+          message: 'Este link de totem foi revogado ou o terminal está inativo no sistema.',
+        })
+      }
+
+      // Buscar usuário 'totem' dedicado para este dispositivo ou criar/usar existente
+      const deviceIdentifier = matchedDevice.getString('identificador') || matchedDevice.id
+      const deviceEmail =
+        'totem_' +
+        deviceIdentifier.toLowerCase().replace(/[^a-z0-9]/g, '_') +
+        '@pontointel.internal'
+
+      try {
+        totemUser = $app.findAuthRecordByEmail('_pb_users_auth_', deviceEmail)
+      } catch (_) {
+        // Tentar qualquer outro usuário ativo com perfil 'totem'
         const existingTotemUsers = $app.findRecordsByFilter(
-          'users',
+          '_pb_users_auth_',
           "role = 'totem' && verified = true",
           'created',
           1,
@@ -322,9 +342,25 @@ routerAdd('POST', '/backend/v1/totem/login', (e) => {
         )
         if (existingTotemUsers.length > 0) {
           totemUser = existingTotemUsers[0]
+        } else {
+          // Criar usuário com perfil 'totem' para habilitar o modo quiosque seguro do terminal
+          try {
+            const usersCol = $app.findCollectionByNameOrId('_pb_users_auth_')
+            const newTotemUser = new Record(usersCol)
+            newTotemUser.setEmail(deviceEmail)
+            newTotemUser.setPassword('Totem@' + $security.randomString(16))
+            newTotemUser.setVerified(true)
+            newTotemUser.set('name', matchedDevice.getString('nome') || 'Terminal Totem')
+            newTotemUser.set('role', 'totem')
+            newTotemUser.set('totem_token', rawToken)
+            $app.save(newTotemUser)
+            totemUser = newTotemUser
+          } catch (createTotemErr) {
+            console.error('Erro ao provisionar usuário totem:', createTotemErr)
+          }
         }
       }
-    } catch (_) {}
+    }
   }
 
   if (!totemUser) {
@@ -343,6 +379,13 @@ routerAdd('POST', '/backend/v1/totem/login', (e) => {
     })
   }
 
+  // Se o token fornecido era de um device e esse device estiver inativo, bloquear
+  if (matchedDevice && (!matchedDevice.getBool('token_ativo') || !matchedDevice.getBool('ativo'))) {
+    return e.json(403, {
+      message: 'O terminal Totem vinculado a este link foi desativado ou seu link foi revogado.',
+    })
+  }
+
   // Gerar o JWT de autenticação oficial do PocketBase para esse usuário
   const authToken = totemUser.newAuthToken()
 
@@ -358,6 +401,13 @@ routerAdd('POST', '/backend/v1/totem/login', (e) => {
       created: totemUser.getString('created'),
       updated: totemUser.getString('updated'),
     },
+    totem: matchedDevice
+      ? {
+          id: matchedDevice.id,
+          nome: matchedDevice.getString('nome'),
+          identificador: matchedDevice.getString('identificador'),
+        }
+      : null,
   })
 })
 
