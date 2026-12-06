@@ -70,6 +70,11 @@ export function inferNextTipo(todayLogs: PontoLog[]): PontoTipo {
  *   - pausa_inicio stops worked interval, starts pause interval
  *   - pausa_fim stops pause interval, resumes worked interval
  *   - saida stops worked interval
+ *   - Ruído pareado: uma "entrada" recebida com pausa em aberto é ignorada
+ *     (o totem pode registrar o retorno do intervalo como "entrada"), para que
+ *     o par pausa_inicio + pausa_fim sempre compute a pausa do dia. Uma
+ *     "pausa_inicio" duplicada não reinicia a pausa (mantém a primeira) e um
+ *     "pausa_fim" sem pausa aberta não descarta o bloco de trabalho corrente.
  *   - Batches with same timestamp (zero interval) add 0 worked/pause ms.
  *   - If still open and the day is today, only add elapsed time if nowMs > start and within reasonable bounds (e.g. <= 16h).
  *   - Never compute negative durations or unbounded intervals.
@@ -116,13 +121,21 @@ export function calculateDailyWorkHours(logs: PontoLog[], nowMs = Date.now()): D
       if (!firstEntryTime) {
         firstEntryTime = extractTimeHHMM(log.data_hora_servidor)
       }
+      // Ruído: entrada com pausa em aberto (retorno do intervalo batido no totem
+      // como "entrada") não pode descartar a pausa nem reabrir bloco de trabalho.
+      if (pauseStartTime !== null) {
+        continue
+      }
       // If we were already in work without an exit, add the segment up to this new entry
       if (workStartTime !== null) {
         workedMs += Math.max(0, logTimeMs - workStartTime)
       }
       workStartTime = logTimeMs
-      pauseStartTime = null
     } else if (tipo === 'pausa_inicio') {
+      // Pausa já em aberto: mantém a primeira (ignora batida duplicada).
+      if (pauseStartTime !== null) {
+        continue
+      }
       if (workStartTime !== null) {
         workedMs += Math.max(0, logTimeMs - workStartTime)
         workStartTime = null
@@ -133,7 +146,11 @@ export function calculateDailyWorkHours(logs: PontoLog[], nowMs = Date.now()): D
         pauseMs += Math.max(0, logTimeMs - pauseStartTime)
         pauseStartTime = null
       }
-      workStartTime = logTimeMs
+      // Só abre novo bloco de trabalho se não houver um já aberto
+      // (pausa_fim órfão não pode descartar o trecho trabalhado corrente).
+      if (workStartTime === null) {
+        workStartTime = logTimeMs
+      }
     } else if (tipo === 'saida') {
       if (workStartTime !== null) {
         workedMs += Math.max(0, logTimeMs - workStartTime)
