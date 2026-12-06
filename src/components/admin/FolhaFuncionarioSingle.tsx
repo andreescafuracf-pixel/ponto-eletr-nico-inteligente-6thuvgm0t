@@ -437,9 +437,7 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
                           </button>
                         ) : (
                           <span
-                            className={`inline-flex items-center gap-0.5 px-1 rounded bg-amber-500 text-white text-[9px] font-black uppercase cursor-help ${
-                              allowInlineEdit ? 'no-print' : ''
-                            }`}
+                            className="inline-flex items-center gap-0.5 px-1 rounded bg-amber-500 text-white text-[9px] font-black uppercase cursor-help"
                             title={`Feriado${
                               row.feriadoInfo?.justificativa
                                 ? `: ${row.feriadoInfo.justificativa}`
