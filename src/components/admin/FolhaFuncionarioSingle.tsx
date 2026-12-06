@@ -9,6 +9,8 @@ import {
   getTodayYMD,
 } from '@/lib/pontoCalculo'
 import { AlertCircle, Edit2, Lock } from 'lucide-react'
+import { formatSignedMinutes } from '@/lib/saldoHoras'
+import { HorasExtrasFooterRow } from '@/components/admin/HorasExtrasFooterRow'
 
 export interface DayRowData {
   day: number
@@ -177,9 +179,21 @@ export function computeMonthlySummary(daysData: DayRowData[]) {
     workedDaysCount,
     faltasCount,
     manualBatidasCount,
+    workedMinutesTotal,
+    pauseMinutesTotal,
     totalHoursFormatted: formatMinutes(workedMinutesTotal),
     totalPauseFormatted: formatMinutes(pauseMinutesTotal),
   }
+}
+
+export interface MonthlySummary {
+  workedDaysCount: number
+  faltasCount: number
+  manualBatidasCount: number
+  workedMinutesTotal: number
+  pauseMinutesTotal: number
+  totalHoursFormatted: string
+  totalPauseFormatted: string
 }
 
 interface FolhaFuncionarioProps {
@@ -199,6 +213,12 @@ interface FolhaFuncionarioProps {
     existingEntry: { time: string; manual: boolean; justif?: string; log?: PontoLog } | null,
   ) => void
   onNonAdminBlocked?: () => void
+  /** Saldo de horas extras antigas (equipamento anterior), em minutos (negativo permitido) */
+  horasExtrasAntigasMinutos?: number | null
+  /** true quando existe registro salvo no banco para este colaborador + período */
+  temRegistroAntigo?: boolean
+  /** Abre o lançamento/edição do saldo antigo (apenas administradores) */
+  onOpenHorasExtras?: () => void
 }
 
 export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle({
@@ -213,6 +233,9 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
   totalInBatch,
   onOpenInlineEdit,
   onNonAdminBlocked,
+  horasExtrasAntigasMinutos = null,
+  temRegistroAntigo = false,
+  onOpenHorasExtras,
 }: FolhaFuncionarioProps) {
   const summary = computeMonthlySummary(daysData)
   const now = new Date()
@@ -614,6 +637,13 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
                 Folha Mensal
               </td>
             </tr>
+            {/* Saldo de horas: antigas (equipamento anterior) + atuais + saldo final */}
+            <HorasExtrasFooterRow
+              summary={summary}
+              horasExtrasAntigasMinutos={horasExtrasAntigasMinutos}
+              temRegistroAntigo={temRegistroAntigo}
+              onOpenHorasExtras={onOpenHorasExtras}
+            />
           </tfoot>
         </table>
       </div>

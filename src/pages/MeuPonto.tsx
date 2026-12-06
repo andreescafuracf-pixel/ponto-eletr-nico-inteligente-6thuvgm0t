@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { formatDateTime } from '@/lib/dateUtils'
 import { getTipoMeta } from '@/lib/pontoCalculo'
+import { fetchSaldoAntigo } from '@/services/horasExtrasService'
 
 const MONTH_NAMES = [
   'Janeiro',
@@ -49,6 +50,8 @@ export default function MeuPonto() {
   const [pontoLogs, setPontoLogs] = useState<PontoLog[]>([])
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'espelho' | 'historico'>('espelho')
+  // Saldo de "Horas Extras Antigas" (equipamento anterior) — somente leitura
+  const [saldoAntigoMinutos, setSaldoAntigoMinutos] = useState<number | null>(null)
 
   // Find linked funcionario for this user
   const loadFuncionarioAndLogs = useCallback(async () => {
@@ -132,6 +135,11 @@ export default function MeuPonto() {
       })
 
       setPontoLogs(logsRes.items)
+
+      // Saldo de horas extras antigas do período (somente leitura para o colaborador)
+      fetchSaldoAntigo(foundFunc.id, selectedYear, selectedMonth)
+        .then((rec) => setSaldoAntigoMinutos(rec ? rec.saldo_minutos : null))
+        .catch(() => setSaldoAntigoMinutos(null))
     } catch (err: any) {
       console.error('Erro ao carregar Meu Ponto:', err)
       setErrorMsg('Não foi possível carregar os registros de ponto.')
@@ -328,6 +336,8 @@ export default function MeuPonto() {
             daysData={daysData}
             allowInlineEdit={false}
             isAdmin={false}
+            horasExtrasAntigasMinutos={saldoAntigoMinutos}
+            temRegistroAntigo={saldoAntigoMinutos !== null}
           />
         </div>
       ) : (

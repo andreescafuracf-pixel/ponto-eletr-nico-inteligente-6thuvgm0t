@@ -26,9 +26,21 @@ import {
 import {
   FolhaFuncionarioSingle,
   buildDaysDataForEmployee,
+  computeMonthlySummary,
   type DayRowData,
 } from '@/components/admin/FolhaFuncionarioSingle'
 import { DoubleConfirmModal, type DoubleConfirmAction } from '@/components/admin/DoubleConfirmModal'
+import {
+  HorasExtrasAntigasModal,
+  type HorasExtrasAntigasTarget,
+} from '@/components/admin/HorasExtrasAntigasModal'
+import {
+  fetchSaldosAntigosByPeriodo,
+  saveSaldoAntigo,
+  type HorasExtrasAntigasRecord,
+} from '@/services/horasExtrasService'
+import { MONTH_NAMES_PT } from '@/components/admin/monthNames'
+import { formatSignedMinutes } from '@/lib/saldoHoras'
 
 interface EspelhoPontoProps {
   initialFuncionarioId?: string
@@ -85,6 +97,25 @@ export function EspelhoPontoAssinavel({
   // Double confirmation modal state for admin actions
   const [doubleConfirmAction, setDoubleConfirmAction] = useState<DoubleConfirmAction | null>(null)
   const [isDoubleConfirmOpen, setIsDoubleConfirmOpen] = useState(false)
+
+  // ===== Horas Extras Antigas (saldo do equipamento anterior) =====
+  const [saldosAntigos, setSaldosAntigos] = useState<Map<string, HorasExtrasAntigasRecord>>(
+    new Map(),
+  )
+  const [horasExtrasTarget, setHorasExtrasTarget] = useState<HorasExtrasAntigasTarget | null>(null)
+  const [isHorasExtrasOpen, setIsHorasExtrasOpen] = useState(false)
+  const [horasExtrasFuncionarioId, setHorasExtrasFuncionarioId] = useState<string | null>(null)
+
+  // Carrega os saldos antigos de todos os colaboradores do período selecionado
+  useEffect(() => {
+    let cancelled = false
+    fetchSaldosAntigosByPeriodo(selectedYear, selectedMonth).then((map) => {
+      if (!cancelled) setSaldosAntigos(map)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedYear, selectedMonth])
 
   // Map of device ID to friendly device name
   const totemNameMap = useMemo(() => {
@@ -202,6 +233,115 @@ export function EspelhoPontoAssinavel({
   const batchEmployeesToRender = useMemo(() => {
     return funcionarios.filter((f) => selectedBatchIds.has(f.id))
   }, [funcionarios, selectedBatchIds])
+
+  // Opens the Horas Extras Antigas modal for a specific employee (admin only)
+  const handleOpenHorasExtras = useCallback(
+    (funcionario: Funcionario) => {
+      if (!isAdmin) {
+        handleNonAdminBlocked()
+        return
+      }
+      const rec = saldosAntigos.get(funcionario.id)
+      // Horas atuais do mês (calculadas dos logs já carregados)
+      const empLogs =
+        viewMode === 'lote'
+          ? logsByEmployeeId.get(funcionario.id) || []
+          : funcionario.id === selectedFuncionarioId
+            ? logs
+            : []
+      const empDaysData = buildDaysDataForEmployee(
+        selectedYear,
+        selectedMonth,
+        empLogs,
+        totemNameMap,
+      )
+      const summary = computeMonthlySummary(empDaysData)
+      setHorasExtrasFuncionarioId(funcionario.id)
+      setHorasExtrasTarget({
+        funcionarioNome: funcionario.nome || 'Colaborador',
+        matricula: funcionario.matricula || '—',
+        periodoLabel: `${MONTH_NAMES_PT[(selectedMonth - 1) as number]} de ${selectedYear}`,
+        currentMinutes: rec ? rec.saldo_minutos : 0,
+        horasAtuaisMinutos: summary.workedMinutesTotal,
+        hasExistingRecord: !!rec,
+      })
+      setIsHorasExtrasOpen(true)
+    },
+    [
+      isAdmin,
+      saldosAntigos,
+      viewMode,
+      logsByEmployeeId,
+      selectedFuncionarioId,
+      logs,
+      selectedYear,
+      selectedMonth,
+      totemNameMap,
+    ],
+  )
+
+  // Persist the saldo after the double confirmation modal is accepted
+  const handleSaveHorasExtras = useCallback(
+    async (saldoMinutos: number) => {
+      const funcionarioId = horasExtrasFuncionarioId
+      if (!funcionarioId) return
+      const funcionario = funcionarios.find((f) => f.id === funcionarioId) || selectedFuncionario
+      if (!funcionario) return
+
+      return new Promise<void>((resolve) => {
+        const actionName = saldosAntigos.get(funcionarioId)
+          ? 'Alteração de Saldo'
+          : 'Lançamento de Saldo'
+        setDoubleConfirmAction({
+          title: `Confirmar ${actionName} de Horas Extras Antigas?`,
+          description:
+            'O saldo do equipamento anterior será consolidado com as horas atuais do mês no espelho e na folha impressa.',
+          details: [
+            { label: 'Colaborador', value: funcionario.nome || '—' },
+            {
+              label: 'Período',
+              value: `${MONTH_NAMES_PT[(selectedMonth - 1) as number]} de ${selectedYear}`,
+            },
+            { label: 'Saldo Informado', value: formatSignedMinutes(saldoMinutos) },
+            {
+              label: 'Administrador Responsável',
+              value: (user && (user.email || user.name)) || 'admin',
+            },
+          ],
+          confirmText: 'Confirmar e Gravar na Auditoria',
+          variant: 'primary',
+          onConfirm: async () => {
+            await saveSaldoAntigo({
+              funcionario,
+              year: selectedYear,
+              month: selectedMonth,
+              saldoMinutos,
+              registradoPor: (user && (user.email || user.name)) || 'admin',
+            })
+            const map = await fetchSaldosAntigosByPeriodo(selectedYear, selectedMonth)
+            setSaldosAntigos(map)
+            setFeedbackMessage({
+              type: 'success',
+              text: `Horas Extras Antigas salvas (${formatSignedMinutes(
+                saldoMinutos,
+              )}) para ${funcionario.nome}. Saldo Final atualizado no espelho e na impressão.`,
+            })
+            resolve()
+          },
+        })
+        setIsDoubleConfirmOpen(true)
+      })
+    },
+    [
+      horasExtrasFuncionarioId,
+      funcionarios,
+      selectedFuncionario,
+      saldosAntigos,
+      selectedYear,
+      selectedMonth,
+      user,
+    ],
+  )
 
   const handlePrint = () => {
     window.print()
@@ -667,6 +807,13 @@ export function EspelhoPontoAssinavel({
             isPageBreak={false}
             onOpenInlineEdit={handleOpenInlineEdit}
             onNonAdminBlocked={handleNonAdminBlocked}
+            horasExtrasAntigasMinutos={
+              saldosAntigos.get(selectedFuncionario.id)?.saldo_minutos ?? null
+            }
+            temRegistroAntigo={saldosAntigos.has(selectedFuncionario.id)}
+            onOpenHorasExtras={
+              isAdmin ? () => handleOpenHorasExtras(selectedFuncionario) : undefined
+            }
           />
         ) : (
           <div className="bg-white p-12 text-center text-slate-400 rounded-2xl border border-slate-200 text-xs">
@@ -707,6 +854,9 @@ export function EspelhoPontoAssinavel({
                     handleOpenInlineEdit(row, tipo, tipoLabel, existing)
                   }}
                   onNonAdminBlocked={handleNonAdminBlocked}
+                  horasExtrasAntigasMinutos={saldosAntigos.get(emp.id)?.saldo_minutos ?? null}
+                  temRegistroAntigo={saldosAntigos.has(emp.id)}
+                  onOpenHorasExtras={isAdmin ? () => handleOpenHorasExtras(emp) : undefined}
                 />
               )
             })
@@ -726,6 +876,18 @@ export function EspelhoPontoAssinavel({
         }}
         onSave={handleRequestSaveInlineEdit}
         onDelete={handleRequestDeleteInlineEdit}
+      />
+
+      {/* Modal: Horas Extras Antigas (saldo do equipamento anterior) */}
+      <HorasExtrasAntigasModal
+        open={isHorasExtrasOpen}
+        target={horasExtrasTarget}
+        onClose={() => {
+          setIsHorasExtrasOpen(false)
+          setHorasExtrasTarget(null)
+          setHorasExtrasFuncionarioId(null)
+        }}
+        onSave={handleSaveHorasExtras}
       />
 
       {/* Double confirmation modal for admin actions */}

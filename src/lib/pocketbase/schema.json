@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-23T18:44:58.514Z",
+  "generatedAt": "2026-12-06T18:03:46.561Z",
   "collections": [
     {
       "name": "users",
@@ -337,6 +337,67 @@
         }
       ],
       "indexes": ["CREATE UNIQUE INDEX idx_totems_identificador ON totems (identificador)"]
+    },
+    {
+      "name": "horas_extras_antigas",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.role = 'intermediario' || @request.auth.role = 'basico' || @request.auth.email = 'andre_scafuracf@hotmail.com' || @request.auth.funcionario_id = funcionario_id)",
+        "view": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.role = 'intermediario' || @request.auth.role = 'basico' || @request.auth.email = 'andre_scafuracf@hotmail.com' || @request.auth.funcionario_id = funcionario_id)",
+        "create": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.email = 'andre_scafuracf@hotmail.com')",
+        "update": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.email = 'andre_scafuracf@hotmail.com')",
+        "delete": "@request.auth.id != '' && (@request.auth.role = 'master' || @request.auth.role = 'admin' || @request.auth.email = 'andre_scafuracf@hotmail.com')"
+      },
+      "fields": [
+        {
+          "name": "funcionario_id",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "funcionarios"
+        },
+        {
+          "name": "periodo",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "saldo_minutos",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "registrado_por",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "observacao",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX `idx_horas_extras_antigas_func_periodo` ON `horas_extras_antigas` (funcionario_id, periodo)"
+      ]
     }
   ]
 }
