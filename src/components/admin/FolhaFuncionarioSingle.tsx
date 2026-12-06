@@ -8,10 +8,11 @@ import {
   extractDateYMD,
   getTodayYMD,
 } from '@/lib/pontoCalculo'
-import { AlertCircle, Edit2, Lock } from 'lucide-react'
+import { AlertCircle, Edit2, Lock, PartyPopper } from 'lucide-react'
 import { formatSignedMinutes } from '@/lib/saldoHoras'
 import { HorasExtrasFooterRow } from '@/components/admin/HorasExtrasFooterRow'
 import { CargaFooterRow } from '@/components/admin/CargaFooterRow'
+import type { FeriadoRecord } from '@/services/feriadosService'
 
 export interface DayRowData {
   day: number
@@ -20,6 +21,10 @@ export interface DayRowData {
   isWeekend: boolean
   isToday: boolean
   isPast: boolean
+  /** Dia marcado como FERIADO pelo admin (não conta falta nem dia útil) */
+  isFeriado: boolean
+  /** Registro do feriado marcado (null quando o dia não é feriado) */
+  feriadoInfo: FeriadoRecord | null
   entrada: { time: string; manual: boolean; totem?: string; justif?: string; log?: PontoLog } | null
   pausaInicio: {
     time: string
@@ -66,6 +71,7 @@ export function buildDaysDataForEmployee(
   month: number,
   employeeLogs: PontoLog[],
   totemNameMap: Map<string, string>,
+  feriadosByDate?: Map<string, FeriadoRecord>,
 ): DayRowData[] {
   const totalDays = new Date(year, month, 0).getDate()
   const todayYMD = getTodayYMD()
@@ -114,7 +120,10 @@ export function buildDaysDataForEmployee(
     }
 
     const summary = calculateDailyWorkHours(sorted)
-    const isFalta = !isWeekend && isPast && sorted.length === 0
+    const feriadoInfo = feriadosByDate?.get(dateStr) || null
+    const isFeriado = !!feriadoInfo
+    // Feriado NÃO conta como falta, mesmo sem batidas.
+    const isFalta = !isWeekend && isPast && sorted.length === 0 && !isFeriado
 
     const formatEntry = (log: PontoLog | null) => {
       if (!log) return null
@@ -137,6 +146,8 @@ export function buildDaysDataForEmployee(
       isWeekend,
       isToday,
       isPast,
+      isFeriado,
+      feriadoInfo,
       entrada: formatEntry(entradaLog),
       pausaInicio: formatEntry(pausaInicioLog),
       pausaFim: formatEntry(pausaFimLog),
@@ -159,6 +170,7 @@ export function computeMonthlySummary(daysData: DayRowData[]) {
   let workedDaysCount = 0
   let faltasCount = 0
   let manualBatidasCount = 0
+  let feriadosCount = 0
 
   for (const r of daysData) {
     if (r.logs.length > 0) {
@@ -168,6 +180,8 @@ export function computeMonthlySummary(daysData: DayRowData[]) {
     } else if (r.isFalta) {
       faltasCount++
     }
+
+    if (r.isFeriado) feriadosCount++
 
     for (const l of r.logs) {
       if (l.origem_registro === 'manual' || l.tipo_entrada === 'Manual') {
@@ -180,6 +194,7 @@ export function computeMonthlySummary(daysData: DayRowData[]) {
     workedDaysCount,
     faltasCount,
     manualBatidasCount,
+    feriadosCount,
     workedMinutesTotal,
     pauseMinutesTotal,
     totalHoursFormatted: formatMinutes(workedMinutesTotal),
@@ -191,6 +206,8 @@ export interface MonthlySummary {
   workedDaysCount: number
   faltasCount: number
   manualBatidasCount: number
+  /** Quantidade de dias do mês marcados como feriado */
+  feriadosCount?: number
   workedMinutesTotal: number
   pauseMinutesTotal: number
   totalHoursFormatted: string
@@ -224,6 +241,10 @@ interface FolhaFuncionarioProps {
   cargaHorariaSemanalHoras?: number | null
   /** Abre o modal de edição da carga horária semanal (apenas administradores) */
   onOpenCargaHoraria?: () => void
+  /** Feriados marcados no período, indexados por "YYYY-MM-DD" */
+  feriadosByDate?: Map<string, FeriadoRecord>
+  /** Marca/desmarca o dia como feriado (apenas administradores; abre dupla confirmação) */
+  onToggleFeriado?: (row: DayRowData, feriado: FeriadoRecord | null) => void
 }
 
 export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle({
@@ -243,8 +264,11 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
   onOpenHorasExtras,
   cargaHorariaSemanalHoras = null,
   onOpenCargaHoraria,
+  feriadosByDate,
+  onToggleFeriado,
 }: FolhaFuncionarioProps) {
   const summary = computeMonthlySummary(daysData)
+  const feriadosYMD = Array.from(feriadosByDate?.keys() || [])
   const now = new Date()
 
   const handleCellClick = (
@@ -360,6 +384,9 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
               <th className="py-2 px-2.5 border-r border-slate-300 text-center">Saída</th>
               <th className="py-2 px-2.5 border-r border-slate-300 text-center w-20">Total Dia</th>
               <th className="py-2 px-2.5 border-r border-slate-300 text-center w-20">Pausas</th>
+              <th className="py-2 px-2.5 border-r border-slate-300 text-center w-24 no-print">
+                Feriado
+              </th>
               <th className="py-2 px-2.5 text-center w-28 print:w-36">Visto / Assinatura</th>
             </tr>
           </thead>
@@ -367,12 +394,15 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
             {daysData.map((row) => {
               const isWeekend = row.isWeekend
               const isFalta = row.isFalta
+              const isFeriado = row.isFeriado
 
-              const rowBg = isWeekend
-                ? 'bg-slate-50/80 text-slate-400 print:bg-slate-100'
-                : isFalta
-                  ? 'bg-rose-50/40 text-slate-900 print:bg-transparent'
-                  : 'hover:bg-slate-50/60 transition-colors'
+              const rowBg = isFeriado
+                ? 'bg-amber-100/70 text-amber-950 print:bg-amber-50'
+                : isWeekend
+                  ? 'bg-slate-50/80 text-slate-400 print:bg-slate-100'
+                  : isFalta
+                    ? 'bg-rose-50/40 text-slate-900 print:bg-transparent'
+                    : 'hover:bg-slate-50/60 transition-colors'
 
               const cellCursorClass = allowInlineEdit
                 ? isAdmin
@@ -382,15 +412,51 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
 
               return (
                 <tr key={row.day} className={`text-xs ${rowBg}`}>
-                  {/* Dia numérico */}
+                  {/* Dia numérico + marcador de feriado */}
                   <td className="py-1.5 px-2.5 border-r border-slate-300 text-center font-bold font-mono">
-                    {String(row.day).padStart(2, '0')}
+                    <span className="inline-flex items-center gap-1 justify-center flex-wrap">
+                      {String(row.day).padStart(2, '0')}
+                      {isFeriado &&
+                        (isAdmin && allowInlineEdit && onToggleFeriado ? (
+                          <button
+                            type="button"
+                            aria-label={`Desmarcar feriado do dia ${row.day}`}
+                            title={`Desmarcar feriado${
+                              row.feriadoInfo?.justificativa
+                                ? ` (${row.feriadoInfo.justificativa})`
+                                : ''
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onToggleFeriado(row, row.feriadoInfo)
+                            }}
+                            className="no-print inline-flex items-center gap-0.5 px-1 rounded bg-amber-500 text-white text-[9px] font-black uppercase hover:bg-amber-600 transition-colors cursor-pointer"
+                          >
+                            <PartyPopper className="w-2.5 h-2.5" />
+                            Feriado
+                          </button>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-0.5 px-1 rounded bg-amber-500 text-white text-[9px] font-black uppercase cursor-help ${
+                              allowInlineEdit ? 'no-print' : ''
+                            }`}
+                            title={`Feriado${
+                              row.feriadoInfo?.justificativa
+                                ? `: ${row.feriadoInfo.justificativa}`
+                                : ''
+                            }`}
+                          >
+                            <PartyPopper className="w-2.5 h-2.5" />
+                            Feriado
+                          </span>
+                        ))}
+                    </span>
                   </td>
 
                   {/* Dia da semana */}
                   <td
                     className={`py-1.5 px-2.5 border-r border-slate-300 text-center font-semibold text-[11px] ${
-                      isWeekend ? 'text-slate-400' : 'text-slate-700'
+                      isFeriado ? 'text-amber-800' : isWeekend ? 'text-slate-400' : 'text-slate-700'
                     }`}
                   >
                     {row.dayOfWeekName}
@@ -602,6 +668,50 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
                       : '—'}
                   </td>
 
+                  {/* Ação: marcar/desmarcar FERIADO (admin) / leitura (não-admin) */}
+                  <td className="py-1.5 px-2 border-r border-slate-300 text-center no-print">
+                    {allowInlineEdit && isAdmin && onToggleFeriado ? (
+                      isFeriado ? (
+                        <button
+                          type="button"
+                          aria-label={`Desmarcar feriado do dia ${row.day}`}
+                          title={`Desmarcar feriado do dia ${row.day}${
+                            row.feriadoInfo?.justificativa
+                              ? ` (${row.feriadoInfo.justificativa})`
+                              : ''
+                          }`}
+                          onClick={() => onToggleFeriado(row, row.feriadoInfo)}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-amber-400 bg-amber-100 text-amber-900 text-[10px] font-bold hover:bg-amber-200 transition-colors cursor-pointer"
+                        >
+                          <PartyPopper className="w-3 h-3" />
+                          Feriado
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Marcar dia ${row.day} como feriado`}
+                          title={`Marcar dia ${row.day} como feriado (admin)`}
+                          onClick={() => onToggleFeriado(row, null)}
+                          className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-slate-300 bg-white text-slate-400 text-[10px] font-semibold hover:border-amber-400 hover:text-amber-700 hover:bg-amber-50 transition-colors cursor-pointer"
+                        >
+                          <PartyPopper className="w-3 h-3" />
+                        </button>
+                      )
+                    ) : isFeriado ? (
+                      <span
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-amber-400 bg-amber-100 text-amber-900 text-[10px] font-bold cursor-help"
+                        title={`Feriado${
+                          row.feriadoInfo?.justificativa ? `: ${row.feriadoInfo.justificativa}` : ''
+                        }`}
+                      >
+                        <PartyPopper className="w-3 h-3" />
+                        Feriado
+                      </span>
+                    ) : (
+                      <span className="text-slate-300 text-[10px]">—</span>
+                    )}
+                  </td>
+
                   {/* Assinatura diária em branco */}
                   <td className="py-1.5 px-2.5 text-center text-slate-300 font-sans text-[10px]">
                     &nbsp;
@@ -640,6 +750,7 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
               <td className="py-2.5 px-2.5 border-r border-slate-300 text-center font-mono text-slate-700">
                 {summary.totalPauseFormatted}
               </td>
+              <td className="py-2.5 px-2 border-r border-slate-300 no-print" />
               <td className="py-2.5 px-2 text-center text-[10px] text-slate-400 font-normal">
                 Folha Mensal
               </td>
@@ -659,6 +770,7 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
               }
               year={year}
               month={month}
+              feriadosYMD={feriadosYMD}
               onOpenCargaHoraria={onOpenCargaHoraria}
             />
           </tfoot>

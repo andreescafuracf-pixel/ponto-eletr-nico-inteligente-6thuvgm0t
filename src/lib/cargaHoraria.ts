@@ -76,18 +76,37 @@ export function cargaSemanalParaMinutos(cargaHoras: number | null | undefined): 
 }
 
 /**
- * Dias úteis (segunda a sexta) de um mês/ano. O dia 1 é considerado o mês
- * corrente do espelho; feriados não são descontados (não há calendário de
- * feriados cadastrado no sistema).
+ * Dias úteis (segunda a sexta) de um mês/ano, descontando feriados marcados
+ * (datas "YYYY-MM-DD" informadas em `feriadosYMD`). O dia 1 é considerado o
+ * mês corrente do espelho.
  */
-export function contarDiasUteis(year: number, month: number): number {
+export function contarDiasUteis(
+  year: number,
+  month: number,
+  feriadosYMD?: Iterable<string> | null,
+): number {
+  const feriados = feriadosYMD ? new Set(feriadosYMD) : null
   const totalDias = new Date(year, month, 0).getDate()
   let diasUteis = 0
   for (let day = 1; day <= totalDias; day++) {
     const dow = new Date(year, month - 1, day).getDay()
-    if (dow !== 0 && dow !== 6) diasUteis++
+    if (dow === 0 || dow === 6) continue
+    if (feriados) {
+      const ymd = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+      if (feriados.has(ymd)) continue
+    }
+    diasUteis++
   }
   return diasUteis
+}
+
+/** Alias semântico usado pelo rodapé da folha (mesmo cálculo de contarDiasUteis). */
+export function calcularDiasUteisNoMes(
+  year: number,
+  month: number,
+  feriadosYMD?: Iterable<string> | null,
+): number {
+  return contarDiasUteis(year, month, feriadosYMD)
 }
 
 /**
@@ -98,10 +117,20 @@ export function calcularCargaEsperadaMesMinutos(
   cargaHoras: number | null | undefined,
   year: number,
   month: number,
+  feriadosYMD?: Iterable<string> | null,
 ): number {
   const minutosSemanais = cargaSemanalParaMinutos(cargaHoras)
-  const diasUteis = contarDiasUteis(year, month)
+  const diasUteis = contarDiasUteis(year, month, feriadosYMD)
   return Math.round((minutosSemanais / 5) * diasUteis)
+}
+
+/** Saldo Banco de Horas em minutos: Atuais + Extras Antigas − Carga Esperada. */
+export function calcularSaldoBancoHorasMinutos(
+  workedMinutesTotal: number,
+  horasExtrasAntigasMinutos: number | null | undefined,
+  cargaEsperadaMinutos: number,
+): number {
+  return Math.round(workedMinutesTotal + (horasExtrasAntigasMinutos || 0) - cargaEsperadaMinutos)
 }
 
 /**
@@ -200,4 +229,30 @@ export function formatarCargaSemanalHoras(cargaHoras: number | null | undefined)
   const h = Math.floor(horas)
   const min = Math.round((horas - h) * 60)
   return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}h`
+}
+
+/** Classificação do fechamento do banco de horas. */
+export enum TipoFechamento {
+  CREDITO = 'credito',
+  DEVEDOR = 'devedor',
+  ZERADO = 'zerado',
+}
+
+/** Frase de fechamento: crédito para o colaborador / deve à empresa / zerado. */
+export function gerarFraseFechamento(saldoMinutos: number): string {
+  const saldo = Math.round(saldoMinutos || 0)
+  if (saldo === 0) {
+    return 'Banco de horas: jornada do mês integralmente cumprida (saldo zerado).'
+  }
+  if (saldo > 0) {
+    return `Banco de horas: crédito de ${formatarHHMMComSinal(saldo)} para o colaborador`
+  }
+  return `Banco de horas: colaborador deve ${formatarHHMMComSinal(saldo)} à empresa`
+}
+
+/** Tipo do fechamento a partir do saldo (para cores e ícones). */
+export function tipoFechamento(saldoMinutos: number): TipoFechamento {
+  const saldo = Math.round(saldoMinutos || 0)
+  if (saldo === 0) return TipoFechamento.ZERADO
+  return saldo > 0 ? TipoFechamento.CREDITO : TipoFechamento.DEVEDOR
 }
