@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T18:03:46.561Z",
+  "generatedAt": "2026-12-06T18:16:34.423Z",
   "collections": [
     {
       "name": "users",
@@ -158,6 +158,12 @@
           "required": false,
           "system": false,
           "autodateTriggers": ["onCreate", "onUpdate"]
+        },
+        {
+          "name": "carga_horaria_semanal",
+          "type": "number",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [

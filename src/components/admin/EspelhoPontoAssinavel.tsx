@@ -41,6 +41,11 @@ import {
 } from '@/services/horasExtrasService'
 import { MONTH_NAMES_PT } from '@/components/admin/monthNames'
 import { formatSignedMinutes } from '@/lib/saldoHoras'
+import {
+  CargaHorariaSemanalModal,
+  type CargaHorariaTarget,
+} from '@/components/admin/CargaHorariaSemanalModal'
+import { saveCargaHorariaSemanal } from '@/services/cargaHorariaService'
 
 interface EspelhoPontoProps {
   initialFuncionarioId?: string
@@ -105,6 +110,11 @@ export function EspelhoPontoAssinavel({
   const [horasExtrasTarget, setHorasExtrasTarget] = useState<HorasExtrasAntigasTarget | null>(null)
   const [isHorasExtrasOpen, setIsHorasExtrasOpen] = useState(false)
   const [horasExtrasFuncionarioId, setHorasExtrasFuncionarioId] = useState<string | null>(null)
+
+  // ===== Carga Horária Semanal (jornada contratual fixa do colaborador) =====
+  const [cargaHorariaTarget, setCargaHorariaTarget] = useState<CargaHorariaTarget | null>(null)
+  const [isCargaHorariaOpen, setIsCargaHorariaOpen] = useState(false)
+  const [cargaHorariaFuncionarioId, setCargaHorariaFuncionarioId] = useState<string | null>(null)
 
   // Carrega os saldos antigos de todos os colaboradores do período selecionado
   useEffect(() => {
@@ -341,6 +351,107 @@ export function EspelhoPontoAssinavel({
       selectedMonth,
       user,
     ],
+  )
+
+  // Opens the Carga Horária Semanal modal for a specific employee (admin only)
+  const handleOpenCargaHoraria = useCallback(
+    (funcionario: Funcionario) => {
+      if (!isAdmin) {
+        handleNonAdminBlocked()
+        return
+      }
+      const empLogs =
+        viewMode === 'lote'
+          ? logsByEmployeeId.get(funcionario.id) || []
+          : funcionario.id === selectedFuncionarioId
+            ? logs
+            : []
+      const empDaysData = buildDaysDataForEmployee(
+        selectedYear,
+        selectedMonth,
+        empLogs,
+        totemNameMap,
+      )
+      const summary = computeMonthlySummary(empDaysData)
+      const antigas = saldosAntigos.get(funcionario.id)?.saldo_minutos ?? 0
+      setCargaHorariaFuncionarioId(funcionario.id)
+      setCargaHorariaTarget({
+        funcionarioNome: funcionario.nome || 'Colaborador',
+        matricula: funcionario.matricula || '—',
+        currentHoras: funcionario.carga_horaria_semanal ?? null,
+        horasAtuaisMinutos: summary.workedMinutesTotal,
+        horasExtrasAntigasMinutos: antigas,
+        year: selectedYear,
+        month: selectedMonth,
+      })
+      setIsCargaHorariaOpen(true)
+    },
+    [
+      isAdmin,
+      saldosAntigos,
+      viewMode,
+      logsByEmployeeId,
+      selectedFuncionarioId,
+      logs,
+      selectedYear,
+      selectedMonth,
+      totemNameMap,
+    ],
+  )
+
+  // Persist the carga horária semanal after double confirmation (audited)
+  const handleSaveCargaHoraria = useCallback(
+    async (cargaHoras: number) => {
+      const funcionarioId = cargaHorariaFuncionarioId
+      if (!funcionarioId) return
+      const funcionario = funcionarios.find((f) => f.id === funcionarioId) || selectedFuncionario
+      if (!funcionario) return
+
+      return new Promise<void>((resolve) => {
+        const temValorAnterior = !!funcionario.carga_horaria_semanal
+        setDoubleConfirmAction({
+          title: `Confirmar ${temValorAnterior ? 'Alteração' : 'Lançamento'} de Carga Horária Semanal?`,
+          description:
+            'A jornada contratual semanal do colaborador será atualizada no cadastro e usada no cálculo do banco de horas do espelho (e na folha impressa).',
+          details: [
+            { label: 'Colaborador', value: funcionario.nome || '—' },
+            {
+              label: 'Carga Semanal',
+              value: `${String(Math.floor(cargaHoras)).padStart(2, '0')}:${String(
+                Math.round((cargaHoras % 1) * 60),
+              ).padStart(2, '0')}`,
+            },
+            {
+              label: 'Valor Anterior',
+              value: funcionario.carga_horaria_semanal
+                ? `${formatSignedMinutes(funcionario.carga_horaria_semanal * 60)}/semana`
+                : 'não informada (padrão 44h)',
+            },
+            {
+              label: 'Administrador Responsável',
+              value: (user && (user.email || user.name)) || 'admin',
+            },
+          ],
+          confirmText: 'Confirmar e Gravar na Auditoria',
+          variant: 'primary',
+          onConfirm: async () => {
+            const updated = await saveCargaHorariaSemanal(
+              funcionario,
+              cargaHoras,
+              (user && (user.email || user.name)) || 'admin',
+            )
+            setFuncionarios((prev) => prev.map((f) => (f.id === updated.id ? updated : f)))
+            setFeedbackMessage({
+              type: 'success',
+              text: `Carga Horária Semanal de ${funcionario.nome} atualizada para ${updated.carga_horaria_semanal}h. Banco de horas recalculado no espelho e na impressão.`,
+            })
+            resolve()
+          },
+        })
+        setIsDoubleConfirmOpen(true)
+      })
+    },
+    [cargaHorariaFuncionarioId, funcionarios, selectedFuncionario, user],
   )
 
   const handlePrint = () => {
@@ -814,6 +925,10 @@ export function EspelhoPontoAssinavel({
             onOpenHorasExtras={
               isAdmin ? () => handleOpenHorasExtras(selectedFuncionario) : undefined
             }
+            cargaHorariaSemanalHoras={selectedFuncionario.carga_horaria_semanal ?? null}
+            onOpenCargaHoraria={
+              isAdmin ? () => handleOpenCargaHoraria(selectedFuncionario) : undefined
+            }
           />
         ) : (
           <div className="bg-white p-12 text-center text-slate-400 rounded-2xl border border-slate-200 text-xs">
@@ -857,6 +972,8 @@ export function EspelhoPontoAssinavel({
                   horasExtrasAntigasMinutos={saldosAntigos.get(emp.id)?.saldo_minutos ?? null}
                   temRegistroAntigo={saldosAntigos.has(emp.id)}
                   onOpenHorasExtras={isAdmin ? () => handleOpenHorasExtras(emp) : undefined}
+                  cargaHorariaSemanalHoras={emp.carga_horaria_semanal ?? null}
+                  onOpenCargaHoraria={isAdmin ? () => handleOpenCargaHoraria(emp) : undefined}
                 />
               )
             })
@@ -888,6 +1005,18 @@ export function EspelhoPontoAssinavel({
           setHorasExtrasFuncionarioId(null)
         }}
         onSave={handleSaveHorasExtras}
+      />
+
+      {/* Modal: Carga Horária Semanal (jornada contratual, persistida no cadastro) */}
+      <CargaHorariaSemanalModal
+        open={isCargaHorariaOpen}
+        target={cargaHorariaTarget}
+        onClose={() => {
+          setIsCargaHorariaOpen(false)
+          setCargaHorariaTarget(null)
+          setCargaHorariaFuncionarioId(null)
+        }}
+        onSave={handleSaveCargaHoraria}
       />
 
       {/* Double confirmation modal for admin actions */}

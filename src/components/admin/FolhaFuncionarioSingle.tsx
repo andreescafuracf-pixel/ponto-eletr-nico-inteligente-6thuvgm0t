@@ -11,6 +11,7 @@ import {
 import { AlertCircle, Edit2, Lock } from 'lucide-react'
 import { formatSignedMinutes } from '@/lib/saldoHoras'
 import { HorasExtrasFooterRow } from '@/components/admin/HorasExtrasFooterRow'
+import { CargaFooterRow } from '@/components/admin/CargaFooterRow'
 
 export interface DayRowData {
   day: number
@@ -219,6 +220,10 @@ interface FolhaFuncionarioProps {
   temRegistroAntigo?: boolean
   /** Abre o lançamento/edição do saldo antigo (apenas administradores) */
   onOpenHorasExtras?: () => void
+  /** Carga horária semanal do colaborador em horas decimais (null = usa padrão 44h) */
+  cargaHorariaSemanalHoras?: number | null
+  /** Abre o modal de edição da carga horária semanal (apenas administradores) */
+  onOpenCargaHoraria?: () => void
 }
 
 export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle({
@@ -236,6 +241,8 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
   horasExtrasAntigasMinutos = null,
   temRegistroAntigo = false,
   onOpenHorasExtras,
+  cargaHorariaSemanalHoras = null,
+  onOpenCargaHoraria,
 }: FolhaFuncionarioProps) {
   const summary = computeMonthlySummary(daysData)
   const now = new Date()
@@ -643,6 +650,16 @@ export const FolhaFuncionarioSingle = React.memo(function FolhaFuncionarioSingle
               horasExtrasAntigasMinutos={horasExtrasAntigasMinutos}
               temRegistroAntigo={temRegistroAntigo}
               onOpenHorasExtras={onOpenHorasExtras}
+            />
+            <CargaFooterRow
+              summary={summary}
+              cargaHorariaSemanalHoras={cargaHorariaSemanalHoras}
+              horasExtrasAntigasMinutos={
+                typeof horasExtrasAntigasMinutos === 'number' ? horasExtrasAntigasMinutos : 0
+              }
+              year={year}
+              month={month}
+              onOpenCargaHoraria={onOpenCargaHoraria}
             />
           </tfoot>
         </table>

@@ -15,6 +15,8 @@ export interface Funcionario extends RecordModel {
   embedding?: number[]
   qr_code: string
   ativo: boolean
+  /** Jornada contratual semanal em horas decimais (ex.: 44). Vazio = padrão 44h (CLT). */
+  carga_horaria_semanal?: number
 }
 
 export interface PontoLog extends RecordModel {
