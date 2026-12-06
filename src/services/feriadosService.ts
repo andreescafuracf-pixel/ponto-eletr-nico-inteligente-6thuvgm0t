@@ -1,4 +1,4 @@
-import { pb } from '@/lib/pocketbase/client'
+import pb from '@/lib/pocketbase/client'
 
 /**
  * Serviço da coleção `feriados`: dias marcados como FERIADO pelo admin
