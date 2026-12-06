@@ -39,6 +39,16 @@ import {
   saveSaldoAntigo,
   type HorasExtrasAntigasRecord,
 } from '@/services/horasExtrasService'
+import {
+  FeriadoJustificativaModal,
+  type FeriadoJustificativaTarget,
+} from '@/components/admin/FeriadoJustificativaModal'
+import {
+  fetchFeriadosByMonth,
+  saveFeriado,
+  deleteFeriado,
+  type FeriadoRecord,
+} from '@/services/feriadosService'
 import { MONTH_NAMES_PT } from '@/components/admin/monthNames'
 import { formatSignedMinutes } from '@/lib/saldoHoras'
 import {
@@ -115,6 +125,32 @@ export function EspelhoPontoAssinavel({
   const [cargaHorariaTarget, setCargaHorariaTarget] = useState<CargaHorariaTarget | null>(null)
   const [isCargaHorariaOpen, setIsCargaHorariaOpen] = useState(false)
   const [cargaHorariaFuncionarioId, setCargaHorariaFuncionarioId] = useState<string | null>(null)
+
+  // ===== Feriados do mês (coleção `feriados`, por data YMD, empresa inteira) =====
+  const [feriadosByDate, setFeriadosByDate] = useState<Map<string, FeriadoRecord>>(new Map())
+  const [feriadoTarget, setFeriadoTarget] = useState<FeriadoJustificativaTarget | null>(null)
+  const [feriadoRow, setFeriadoRow] = useState<DayRowData | null>(null)
+  const [isFeriadoOpen, setIsFeriadoOpen] = useState(false)
+  const [feriadoErro, setFeriadoErro] = useState<string | null>(null)
+
+  // Recarrega os feriados sempre que o mês/ano do espelho muda
+  useEffect(() => {
+    let cancelled = false
+    fetchFeriadosByMonth(selectedYear, selectedMonth)
+      .then((records) => {
+        if (cancelled) return
+        const map = new Map<string, FeriadoRecord>()
+        for (const r of records) map.set(r.data, r)
+        setFeriadosByDate(map)
+      })
+      .catch((err) => {
+        console.warn('Erro ao carregar feriados do mês:', err)
+        if (!cancelled) setFeriadosByDate(new Map())
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedYear, selectedMonth])
 
   // Carrega os saldos antigos de todos os colaboradores do período selecionado
   useEffect(() => {
@@ -228,7 +264,13 @@ export function EspelhoPontoAssinavel({
   const singleEmployeeDaysData = useMemo<DayRowData[]>(() => {
     if (!selectedFuncionarioId) return []
     const empLogs = viewMode === 'lote' ? logsByEmployeeId.get(selectedFuncionarioId) || [] : logs
-    return buildDaysDataForEmployee(selectedYear, selectedMonth, empLogs, totemNameMap)
+    return buildDaysDataForEmployee(
+      selectedYear,
+      selectedMonth,
+      empLogs,
+      totemNameMap,
+      feriadosByDate,
+    )
   }, [
     selectedYear,
     selectedMonth,
@@ -237,6 +279,7 @@ export function EspelhoPontoAssinavel({
     logs,
     logsByEmployeeId,
     totemNameMap,
+    feriadosByDate,
   ])
 
   // List of employees to render in batch mode
@@ -264,6 +307,7 @@ export function EspelhoPontoAssinavel({
         selectedMonth,
         empLogs,
         totemNameMap,
+        feriadosByDate,
       )
       const summary = computeMonthlySummary(empDaysData)
       setHorasExtrasFuncionarioId(funcionario.id)
@@ -287,6 +331,7 @@ export function EspelhoPontoAssinavel({
       selectedYear,
       selectedMonth,
       totemNameMap,
+      feriadosByDate,
     ],
   )
 
@@ -371,6 +416,7 @@ export function EspelhoPontoAssinavel({
         selectedMonth,
         empLogs,
         totemNameMap,
+        feriadosByDate,
       )
       const summary = computeMonthlySummary(empDaysData)
       const antigas = saldosAntigos.get(funcionario.id)?.saldo_minutos ?? 0
@@ -396,6 +442,7 @@ export function EspelhoPontoAssinavel({
       selectedYear,
       selectedMonth,
       totemNameMap,
+      feriadosByDate,
     ],
   )
 
@@ -456,6 +503,92 @@ export function EspelhoPontoAssinavel({
 
   const handlePrint = () => {
     window.print()
+  }
+
+  // Abre o modal de justificativa para marcar/desmarcar feriado (somente admin;
+  // não-admin vê o badge estático — tratado na própria folha)
+  const handleToggleFeriado = useCallback(
+    (row: DayRowData, feriado: FeriadoRecord | null) => {
+      if (!isAdmin) {
+        handleNonAdminBlocked()
+        return
+      }
+      setFeriadoErro(null)
+      setFeriadoRow(row)
+      setFeriadoTarget({
+        dateStr: row.dateStr,
+        isFeriado: !!feriado,
+        currentJustificativa: feriado?.justificativa || '',
+        periodoLabel: `${MONTH_NAMES_PT[(selectedMonth - 1) as number]} de ${selectedYear}`,
+      })
+      setIsFeriadoOpen(true)
+    },
+    [isAdmin, selectedMonth, selectedYear],
+  )
+
+  // Persiste marcar/desmarcar feriado após a dupla confirmação (ação auditada)
+  const handleConfirmFeriado = useCallback(
+    async (justificativa: string) => {
+      const target = feriadoTarget
+      if (!target) return
+      const dateStr = target.dateStr
+      const dataLabel = dateStr.split('-').reverse().join('/')
+      const adminLabel = (user && (user.email || user.name)) || 'admin'
+
+      return new Promise<void>((resolve) => {
+        setDoubleConfirmAction({
+          title: target.isFeriado
+            ? `Confirmar DESMARCAR o feriado de ${dataLabel}?`
+            : `Confirmar MARCAR ${dataLabel} como feriado?`,
+          description: target.isFeriado
+            ? 'O dia voltará a contar como dia útil e volta a gerar falta quando não houver batidas, para todos os colaboradores.'
+            : 'O dia deixará de contar como falta e sairá da carga esperada do mês (dias úteis) de todos os colaboradores.',
+          details: [
+            { label: 'Data', value: dataLabel },
+            {
+              label: 'Ação',
+              value: target.isFeriado ? 'Desmarcar feriado' : 'Marcar como feriado',
+            },
+            { label: 'Justificativa', value: justificativa },
+            { label: 'Administrador Responsável', value: adminLabel },
+          ],
+          confirmText: 'Confirmar e Gravar na Auditoria',
+          variant: target.isFeriado ? 'danger' : 'primary',
+          onConfirm: async () => {
+            if (target.isFeriado) {
+              const rec = feriadosByDate.get(dateStr)
+              if (rec) await deleteFeriado(rec.id)
+            } else {
+              await saveFeriado({
+                dateStr,
+                justificativa,
+                registradoPor: adminLabel,
+              })
+            }
+            const records = await fetchFeriadosByMonth(selectedYear, selectedMonth)
+            const map = new Map<string, FeriadoRecord>()
+            for (const r of records) map.set(r.data, r)
+            setFeriadosByDate(map)
+            setFeedbackMessage({
+              type: 'success',
+              text: target.isFeriado
+                ? `Feriado de ${dataLabel} desmarcado. O dia voltou a contar normalmente (falta/dia útil/carga esperada).`
+                : `Dia ${dataLabel} marcado como feriado. Ele deixou de contar falta e reduziu a carga esperada do mês.`,
+            })
+            resolve()
+          },
+        })
+        setIsDoubleConfirmOpen(true)
+      })
+    },
+    [feriadoTarget, feriadosByDate, selectedYear, selectedMonth, user],
+  )
+
+  const handleCloseFeriadoModal = () => {
+    if (feriadoErro) setFeriadoErro(null)
+    setIsFeriadoOpen(false)
+    setFeriadoTarget(null)
+    setFeriadoRow(null)
   }
 
   // Toggle selection for a single employee in batch
@@ -929,6 +1062,8 @@ export function EspelhoPontoAssinavel({
             onOpenCargaHoraria={
               isAdmin ? () => handleOpenCargaHoraria(selectedFuncionario) : undefined
             }
+            feriadosByDate={feriadosByDate}
+            onToggleFeriado={isAdmin ? handleToggleFeriado : undefined}
           />
         ) : (
           <div className="bg-white p-12 text-center text-slate-400 rounded-2xl border border-slate-200 text-xs">
@@ -951,6 +1086,7 @@ export function EspelhoPontoAssinavel({
                 selectedMonth,
                 empLogs,
                 totemNameMap,
+                feriadosByDate,
               )
               return (
                 <FolhaFuncionarioSingle
@@ -974,6 +1110,8 @@ export function EspelhoPontoAssinavel({
                   onOpenHorasExtras={isAdmin ? () => handleOpenHorasExtras(emp) : undefined}
                   cargaHorariaSemanalHoras={emp.carga_horaria_semanal ?? null}
                   onOpenCargaHoraria={isAdmin ? () => handleOpenCargaHoraria(emp) : undefined}
+                  feriadosByDate={feriadosByDate}
+                  onToggleFeriado={isAdmin ? handleToggleFeriado : undefined}
                 />
               )
             })
@@ -1017,6 +1155,14 @@ export function EspelhoPontoAssinavel({
           setCargaHorariaFuncionarioId(null)
         }}
         onSave={handleSaveCargaHoraria}
+      />
+
+      {/* Modal: Justificativa de Feriado (marcar/desmarcar, com dupla confirmação na sequência) */}
+      <FeriadoJustificativaModal
+        open={isFeriadoOpen}
+        target={feriadoTarget}
+        onClose={handleCloseFeriadoModal}
+        onConfirm={handleConfirmFeriado}
       />
 
       {/* Double confirmation modal for admin actions */}

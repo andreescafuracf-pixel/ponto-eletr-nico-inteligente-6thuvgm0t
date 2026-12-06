@@ -13,6 +13,8 @@ import {
   getLocalDayUTCRange,
   getTodayYMD,
 } from '@/lib/dateUtils'
+import { fetchFeriadosByMonth, type FeriadoRecord } from '@/services/feriadosService'
+import { contarDiasUteis } from '@/lib/cargaHoraria'
 import {
   ShieldAlert,
   ShieldCheck,
@@ -138,19 +140,31 @@ export default function Admin() {
     'Dezembro',
   ]
 
-  // Calculate working days (segunda a sexta) in chosen month/year
-  const totalWorkingDaysInMonth = useMemo(() => {
-    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate()
-    let count = 0
-    for (let day = 1; day <= daysInMonth; day++) {
-      const d = new Date(selectedYear, selectedMonth - 1, day)
-      const dayOfWeek = d.getDay()
-      if (dayOfWeek !== 0 && dayOfWeek !== 6) {
-        count++
-      }
+  // Feriados do mês selecionado (coleção `feriados`, por data YMD) — impactam
+  // dias úteis, dias sem registro e a exportação CSV do Relatório Mensal
+  const [feriadosYMD, setFeriadosYMD] = useState<Set<string>>(new Set())
+
+  useEffect(() => {
+    let cancelled = false
+    fetchFeriadosByMonth(selectedYear, selectedMonth)
+      .then((records: FeriadoRecord[]) => {
+        if (cancelled) return
+        setFeriadosYMD(new Set(records.map((r) => r.data)))
+      })
+      .catch((err) => {
+        console.warn('Erro ao carregar feriados para o relatório mensal:', err)
+        if (!cancelled) setFeriadosYMD(new Set())
+      })
+    return () => {
+      cancelled = true
     }
-    return count
   }, [selectedYear, selectedMonth])
+
+  // Working days (segunda a sexta) no mês, descontando os feriados marcados
+  const totalWorkingDaysInMonth = useMemo(
+    () => contarDiasUteis(selectedYear, selectedMonth, Array.from(feriadosYMD)),
+    [selectedYear, selectedMonth, feriadosYMD],
+  )
 
   // Fetch all logs for the chosen month
   const fetchReportLogs = useCallback(async () => {
@@ -205,7 +219,13 @@ export default function Admin() {
         }
       }
 
-      const daysWithClockIn = daysMap.size
+      // Batidas em dia de FERIADO não contam como "dia com ponto" normal nem
+      // como dia sem registro — o feriado não é dia esperado de trabalho
+      const diasComBatidaUteis = new Set<string>()
+      daysMap.forEach((_dayLogs, dateKey) => {
+        if (!feriadosYMD.has(dateKey)) diasComBatidaUteis.add(dateKey)
+      })
+      const daysWithClockIn = diasComBatidaUteis.size
       let totalWorkedMinutesMonth = 0
       let totalPauseMinutesMonth = 0
       let atrasosCount = 0
@@ -253,7 +273,7 @@ export default function Admin() {
         semRegistrosTotal: daysWithClockIn === 0,
       }
     })
-  }, [funcionarios, reportLogs, totalWorkingDaysInMonth, expectedStartHour])
+  }, [funcionarios, reportLogs, totalWorkingDaysInMonth, expectedStartHour, feriadosYMD])
 
   // Filtered list by search
   const filteredReportStats = useMemo(() => {
