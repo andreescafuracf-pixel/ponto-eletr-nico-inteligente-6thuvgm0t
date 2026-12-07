@@ -9,7 +9,12 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { extractTimeHHMM, getTipoMeta } from '@/lib/pontoCalculo'
-import { Clock, AlertCircle, Trash2, Check, FileText, Calendar } from 'lucide-react'
+import { Clock, AlertCircle, Trash2, Check, FileText, Calendar, Hourglass } from 'lucide-react'
+import {
+  IntervaloRapidoPanel,
+  isValidHHMM,
+  type IntervaloPainelValue,
+} from './IntervaloRapidoPanel'
 
 export interface InlineEditTarget {
   day: number
@@ -42,6 +47,12 @@ interface InlineEditPontoModalProps {
     existingLogId?: string
   }) => Promise<void>
   onDelete: (existingLogId: string, justificativa: string) => Promise<void>
+  onSaveIntervalo?: (params: {
+    dateStr: string
+    pausaInicio: string
+    pausaFim: string
+    justificativa: string
+  }) => Promise<void>
 }
 
 function timeToMinutes(hhmm: string): number {
@@ -57,6 +68,7 @@ export function InlineEditPontoModal({
   onClose,
   onSave,
   onDelete,
+  onSaveIntervalo,
 }: InlineEditPontoModalProps) {
   const [time, setTime] = useState('')
   const [justificativa, setJustificativa] = useState('')
@@ -64,6 +76,9 @@ export function InlineEditPontoModal({
   const [saving, setSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   const [confirmDeleteMode, setConfirmDeleteMode] = useState(false)
+  const [showIntervaloPanel, setShowIntervaloPanel] = useState(false)
+  const [intervalo, setIntervalo] = useState<IntervaloPainelValue | null>(null)
+  const [savingIntervalo, setSavingIntervalo] = useState(false)
 
   useEffect(() => {
     if (target) {
@@ -71,6 +86,9 @@ export function InlineEditPontoModal({
       setJustificativa(target.existingJustificativa || '')
       setErrorMessage(null)
       setConfirmDeleteMode(false)
+      setShowIntervaloPanel(false)
+      setIntervalo(null)
+      setSavingIntervalo(false)
     }
   }, [target, open])
 
@@ -138,6 +156,99 @@ export function InlineEditPontoModal({
     return { valid: true }
   }
 
+  // ===== Lançar intervalo de 1h (colaborador não bateu o intervalo) =====
+  const handleSaveIntervalo = async () => {
+    if (!onSaveIntervalo) return
+    setErrorMessage(null)
+
+    const trimmedJustif = justificativa.trim()
+    const inicio = intervalo?.pausaInicio?.trim() || ''
+    const fim = intervalo?.pausaFim?.trim() || ''
+
+    if (!isValidHHMM(inicio) || !isValidHHMM(fim)) {
+      setErrorMessage(
+        'Informe os dois horários do intervalo no formato HH:MM (ex.: 12:00 e 13:00).',
+      )
+      return
+    }
+
+    if (!trimmedJustif) {
+      setErrorMessage(
+        'A observação / justificativa é obrigatória para lançar o intervalo (aplicada às duas batidas).',
+      )
+      return
+    }
+
+    if (trimmedJustif.length < 3) {
+      setErrorMessage('A justificativa deve conter pelo menos 3 caracteres.')
+      return
+    }
+
+    const inicioMin = timeToMinutes(inicio)
+    const fimMin = timeToMinutes(fim)
+    if (fimMin <= inicioMin) {
+      setErrorMessage(
+        'Incoerência cronológica: o Retorno do Intervalo (' +
+          fim +
+          ') deve ser posterior à Saída do Intervalo (' +
+          inicio +
+          ').',
+      )
+      return
+    }
+
+    // Coerência com as demais batidas do dia:
+    // - Entrada deve ser anterior à saída do intervalo
+    if (target.entradaTime && isValidHHMM(target.entradaTime)) {
+      if (timeToMinutes(target.entradaTime) >= inicioMin) {
+        setErrorMessage(
+          'Incoerência cronológica: a Entrada (' +
+            target.entradaTime +
+            ') deve ser anterior à Saída do Intervalo (' +
+            inicio +
+            ').',
+        )
+        return
+      }
+    }
+
+    // - Retorno do intervalo deve ser anterior à Saída final do dia, se existir
+    if (target.saidaTime && isValidHHMM(target.saidaTime)) {
+      if (timeToMinutes(target.saidaTime) <= fimMin) {
+        setErrorMessage(
+          'Incoerência cronológica: o Retorno do Intervalo (' +
+            fim +
+            ') deve ser anterior à Saída (' +
+            target.saidaTime +
+            ').',
+        )
+        return
+      }
+    }
+
+    setSavingIntervalo(true)
+    try {
+      await onSaveIntervalo({
+        dateStr: target.dateStr,
+        pausaInicio: inicio,
+        pausaFim: fim,
+        justificativa: trimmedJustif,
+      })
+      onClose()
+    } catch (err: any) {
+      console.error('Erro ao lançar intervalo de 1h:', err)
+      if (err?.message !== 'CANCELADO_PELO_USUARIO') {
+        setErrorMessage(
+          err.message || 'Falha ao lançar o intervalo. Verifique sua conexão e permissões.',
+        )
+      }
+    } finally {
+      // Garante que o botão nunca fica preso em "Salvando..." — em sucesso o modal fecha,
+      // em erro o estado volta ao normal e a mensagem é exibida.
+      setSavingIntervalo(false)
+    }
+  }
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setErrorMessage(null)
@@ -184,7 +295,11 @@ export function InlineEditPontoModal({
       onClose()
     } catch (err: any) {
       console.error('Erro ao salvar batida inline:', err)
-      setErrorMessage(err.message || 'Falha ao salvar horário. Verifique sua conexão e permissões.')
+      if (err?.message !== 'CANCELADO_PELO_USUARIO') {
+        setErrorMessage(
+          err.message || 'Falha ao salvar horário. Verifique sua conexão e permissões.',
+        )
+      }
     } finally {
       setSaving(false)
     }
@@ -212,7 +327,9 @@ export function InlineEditPontoModal({
       onClose()
     } catch (err: any) {
       console.error('Erro ao excluir batida inline:', err)
-      setErrorMessage(err.message || 'Falha ao excluir batida.')
+      if (err?.message !== 'CANCELADO_PELO_USUARIO') {
+        setErrorMessage(err.message || 'Falha ao excluir batida.')
+      }
     } finally {
       setIsDeleting(false)
     }
@@ -248,6 +365,42 @@ export function InlineEditPontoModal({
             <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl flex items-start gap-2 animate-in fade-in">
               <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
               <div className="leading-relaxed">{errorMessage}</div>
+            </div>
+          )}
+
+          {/* Painel: Lançar intervalo de 1h (só admins, via prop onSaveIntervalo) */}
+          {onSaveIntervalo && (
+            <div className="no-print">
+              {!showIntervaloPanel ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const base = time.trim() || target.currentTime || ''
+                    const [h, m] = base.split(':').map((v) => parseInt(v, 10) || 0)
+                    setIntervalo({
+                      pausaInicio: base || '12:00',
+                      pausaFim: `${String((h + 1) % 24).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+                    })
+                    setShowIntervaloPanel(true)
+                    setErrorMessage(null)
+                  }}
+                  className="w-full px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 shadow-sm transition-transform active:scale-[0.99]"
+                >
+                  <Hourglass className="w-4 h-4" />
+                  <span>Lançar intervalo de 1h (não bateu)</span>
+                </button>
+              ) : (
+                <IntervaloRapidoPanel
+                  target={target}
+                  value={intervalo}
+                  saving={savingIntervalo}
+                  onConfirm={handleSaveIntervalo}
+                  onChange={(v) => {
+                    setIntervalo(v)
+                    if (!v) setShowIntervaloPanel(false)
+                  }}
+                />
+              )}
             </div>
           )}
 
@@ -356,7 +509,7 @@ export function InlineEditPontoModal({
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteMode(true)}
-                  disabled={saving || isDeleting}
+                  disabled={saving || isDeleting || savingIntervalo}
                   className="text-xs text-rose-600 hover:text-rose-700 font-semibold flex items-center gap-1 hover:underline p-1"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -369,18 +522,20 @@ export function InlineEditPontoModal({
               <button
                 type="button"
                 onClick={onClose}
-                disabled={saving || isDeleting}
+                disabled={saving || isDeleting || savingIntervalo}
                 className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                disabled={saving || isDeleting}
+                disabled={saving || isDeleting || savingIntervalo}
                 className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 shadow-sm transition-transform active:scale-95 disabled:opacity-50"
               >
                 {saving ? (
                   <span>Salvando...</span>
+                ) : savingIntervalo ? (
+                  <span>Preparando intervalo...</span>
                 ) : (
                   <>
                     <Check className="w-4 h-4" />

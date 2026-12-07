@@ -715,7 +715,7 @@ export function EspelhoPontoAssinavel({
     justificativa: string
     existingLogId?: string
   }): Promise<void> => {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const meta = getTipoMeta(params.tipo)
       const actionName = params.existingLogId ? 'Alteração de Horário' : 'Novo Lançamento na Folha'
       setDoubleConfirmAction({
@@ -738,6 +738,85 @@ export function EspelhoPontoAssinavel({
           await executeSaveInlineEdit(params)
           resolve()
         },
+        // Correção do bug "Salvando...": se o admin cancelar a dupla confirmação,
+        // a Promise é rejeitada de forma controlada para destravar o botão do modal.
+        onCancel: () => reject(new Error('CANCELADO_PELO_USUARIO')),
+      })
+      setIsDoubleConfirmOpen(true)
+    })
+  }
+
+  // Lançar intervalo de 1h (colaborador não bateu o intervalo): grava o par
+  // pausa_inicio + pausa_fim com a mesma auditoria dos lançamentos manuais.
+  const executeSaveIntervalo = async (params: {
+    dateStr: string
+    pausaInicio: string
+    pausaFim: string
+    justificativa: string
+  }) => {
+    if (!selectedFuncionarioId) return
+    const adminEmail = (user && (user.email || (user as any).username)) || 'admin'
+
+    const created: PontoLog[] = []
+    for (const tipo of ['pausa_inicio', 'pausa_fim'] as const) {
+      const newTime = tipo === 'pausa_inicio' ? params.pausaInicio : params.pausaFim
+      const utcDateTime = localToUTCISO(params.dateStr, newTime)
+      const localId = `manual-inline-intervalo-${selectedFuncionarioId}-${params.dateStr}-${tipo}-${Date.now()}`
+      const log = await pb.collection('ponto_logs').create<PontoLog>({
+        funcionario_id: selectedFuncionarioId,
+        data_hora_servidor: utcDateTime,
+        data_hora_cliente: utcDateTime,
+        tipo_entrada: 'Manual',
+        tipo,
+        dispositivo_origem: 'painel-admin-espelho-inline-intervalo',
+        geolocalizacao: 'Lançamento Intervalo Espelho de Ponto',
+        sincronizado: true,
+        local_id: localId,
+        origem_registro: 'manual',
+        justificativa: params.justificativa,
+        registrado_por: adminEmail,
+      })
+      created.push(log)
+      setLogs((prev) => [...prev, log])
+    }
+
+    setFeedbackMessage({
+      type: 'success',
+      text: `Intervalo de ${params.pausaInicio} a ${params.pausaFim} lançado no dia ${params.dateStr.split('-').reverse().join('/')} (Saída e Retorno do Intervalo). Justificativa aplicada às duas batidas e registrada na auditoria.`,
+    })
+
+    fetchMonthLogs()
+    return created
+  }
+
+  const handleRequestSaveIntervalo = (params: {
+    dateStr: string
+    pausaInicio: string
+    pausaFim: string
+    justificativa: string
+  }): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      setDoubleConfirmAction({
+        title: 'Confirmar lançamento do intervalo?',
+        description: `Serão gravadas duas batidas para ${selectedFuncionario?.nome || 'colaborador'}: Saída do Intervalo e Retorno do Intervalo.`,
+        details: [
+          { label: 'Colaborador', value: selectedFuncionario?.nome || '—' },
+          { label: 'Data', value: params.dateStr.split('-').reverse().join('/') },
+          { label: 'Saída do Intervalo', value: params.pausaInicio },
+          { label: 'Retorno do Intervalo', value: params.pausaFim },
+          { label: 'Justificativa', value: params.justificativa },
+          {
+            label: 'Administrador Responsável',
+            value: (user && (user.email || user.name)) || 'admin',
+          },
+        ],
+        confirmText: 'Confirmar e Gravar Intervalo',
+        variant: 'primary',
+        onConfirm: async () => {
+          await executeSaveIntervalo(params)
+          resolve()
+        },
+        onCancel: () => reject(new Error('CANCELADO_PELO_USUARIO')),
       })
       setIsDoubleConfirmOpen(true)
     })
@@ -758,7 +837,7 @@ export function EspelhoPontoAssinavel({
     existingLogId: string,
     justificativa: string,
   ): Promise<void> => {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       setDoubleConfirmAction({
         title: 'Remover batida de ponto da folha?',
         description: 'A batida será excluída e o horário voltará a ficar em branco.',
@@ -777,6 +856,7 @@ export function EspelhoPontoAssinavel({
           await executeDeleteInlineEdit(existingLogId)
           resolve()
         },
+        onCancel: () => reject(new Error('CANCELADO_PELO_USUARIO')),
       })
       setIsDoubleConfirmOpen(true)
     })
@@ -1131,6 +1211,7 @@ export function EspelhoPontoAssinavel({
         }}
         onSave={handleRequestSaveInlineEdit}
         onDelete={handleRequestDeleteInlineEdit}
+        onSaveIntervalo={isAdmin ? handleRequestSaveIntervalo : undefined}
       />
 
       {/* Modal: Horas Extras Antigas (saldo do equipamento anterior) */}

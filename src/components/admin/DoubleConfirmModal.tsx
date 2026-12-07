@@ -18,6 +18,8 @@ export interface DoubleConfirmAction {
   requireTypedWord?: string // e.g. "CONFIRMAR" or "EXCLUIR" if typed confirmation is desired
   details?: { label: string; value: string }[]
   onConfirm: () => Promise<void> | void
+  /** Chamado quando o administrador cancela a dupla confirmação (destrava o modal de origem). */
+  onCancel?: () => void
 }
 
 interface DoubleConfirmModalProps {
@@ -51,6 +53,12 @@ export function DoubleConfirmModal({ open, action, onClose }: DoubleConfirmModal
     setStep(2)
   }
 
+  // Cancelamento em qualquer etapa: fecha e avisa o modal de origem (destrava "Salvando...")
+  const handleCancel = () => {
+    action.onCancel?.()
+    onClose()
+  }
+
   const handleFinalConfirm = async () => {
     if (requireTyped && typedInput.trim().toUpperCase() !== requireTyped.toUpperCase()) {
       setErrorMsg(`Digite exatamente "${requireTyped}" para continuar.`)
@@ -70,7 +78,7 @@ export function DoubleConfirmModal({ open, action, onClose }: DoubleConfirmModal
   }
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && !isSubmitting && onClose()}>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && !isSubmitting && handleCancel()}>
       <DialogContent className="sm:max-w-[480px] p-0 overflow-hidden bg-white border border-slate-200 shadow-2xl rounded-3xl">
         {/* Header with step indicator */}
         <div
@@ -213,7 +221,7 @@ export function DoubleConfirmModal({ open, action, onClose }: DoubleConfirmModal
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 disabled={isSubmitting}
                 className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
               >
