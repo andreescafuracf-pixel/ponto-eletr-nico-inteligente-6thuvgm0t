@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import type { PontoLog, PontoTipo } from '@/types/ponto'
 import {
   Dialog,
@@ -8,8 +8,24 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog'
-import { extractTimeHHMM, getTipoMeta } from '@/lib/pontoCalculo'
-import { Clock, AlertCircle, Trash2, Check, FileText, Calendar, Hourglass } from 'lucide-react'
+import { getTipoMeta } from '@/lib/pontoCalculo'
+import {
+  posicionarBatidaNoDia,
+  formatarParIntervalo,
+  getLabelTipo,
+  type BatidaSlot,
+  type SlotReordenado,
+} from '@/lib/reordenarBatidas'
+import {
+  Clock,
+  AlertCircle,
+  Trash2,
+  Check,
+  FileText,
+  Calendar,
+  Hourglass,
+  ArrowDownUp,
+} from 'lucide-react'
 import {
   IntervaloRapidoPanel,
   isValidHHMM,
@@ -45,6 +61,11 @@ interface InlineEditPontoModalProps {
     newTime: string
     justificativa: string
     existingLogId?: string
+    /** Tipo definido pela ordem cronológica (pode diferir da célula clicada). */
+    tipoFinal?: PontoTipo
+    /** Sequência final do dia após a reordenação — exibida na dupla confirmação. */
+    sequenciaFinal?: SlotReordenado[]
+    resumoSequencia?: string
   }) => Promise<void>
   onDelete: (existingLogId: string, justificativa: string) => Promise<void>
   onSaveIntervalo?: (params: {
@@ -92,69 +113,44 @@ export function InlineEditPontoModal({
     }
   }, [target, open])
 
+  const slotsDoDia: BatidaSlot[] = useMemo(() => {
+    if (!target) return []
+    return [
+      { tipo: 'entrada' as PontoTipo, hora: target.entradaTime || '' },
+      { tipo: 'pausa_inicio' as PontoTipo, hora: target.pausaInicioTime || '' },
+      { tipo: 'pausa_fim' as PontoTipo, hora: target.pausaFimTime || '' },
+      { tipo: 'saida' as PontoTipo, hora: target.saidaTime || '' },
+    ]
+  }, [target])
+
+  // Prévia da posição cronológica do horário digitado, ao vivo (não bloqueia digitação)
+  const previsualizacao: ResultadoPrevia = useMemo(() => {
+    if (!target || !/^\d{2}:\d{2}$/.test(time.trim())) return null
+    const tipoAtual = target.tipo
+    const editandoExistente = !!target.existingLog
+    const r = posicionarBatidaNoDia({
+      slotsDoDia,
+      tipoSugerido: tipoAtual,
+      horaNova: time.trim(),
+      editandoSlotExistente: editandoExistente,
+    })
+    if (!r.ok) return { ok: false, erro: r.erro }
+    const seq = r.sequencia!
+    const nova = seq.find((s) => s.situacao !== 'existente')
+    return {
+      ok: true,
+      sequencia: seq,
+      resumo: r.resumo!,
+      tipoFinal: nova?.tipo,
+      tipoMudou: !!nova && nova.tipo !== tipoAtual,
+    }
+  }, [target, time, slotsDoDia])
+
   if (!target) return null
 
   const formattedDate = target.dateStr.split('-').reverse().join('/')
   const meta = getTipoMeta(target.tipo)
   const hasExisting = !!target.existingLog
-
-  const validateChronology = (newTimeStr: string): { valid: boolean; error?: string } => {
-    const targetMin = timeToMinutes(newTimeStr)
-    const order: { tipo: PontoTipo; label: string; time?: string | null }[] = [
-      {
-        tipo: 'entrada',
-        label: 'Entrada',
-        time: target.tipo === 'entrada' ? newTimeStr : target.entradaTime,
-      },
-      {
-        tipo: 'pausa_inicio',
-        label: 'Saída Intervalo',
-        time: target.tipo === 'pausa_inicio' ? newTimeStr : target.pausaInicioTime,
-      },
-      {
-        tipo: 'pausa_fim',
-        label: 'Retorno Intervalo',
-        time: target.tipo === 'pausa_fim' ? newTimeStr : target.pausaFimTime,
-      },
-      {
-        tipo: 'saida',
-        label: 'Saída',
-        time: target.tipo === 'saida' ? newTimeStr : target.saidaTime,
-      },
-    ]
-
-    const targetIdx = order.findIndex((o) => o.tipo === target.tipo)
-
-    // Check preceding items
-    for (let i = 0; i < targetIdx; i++) {
-      const prior = order[i]
-      if (prior.time) {
-        const priorMin = timeToMinutes(prior.time)
-        if (targetMin <= priorMin) {
-          return {
-            valid: false,
-            error: `Incoerência cronológica: ${target.tipoLabel} (${newTimeStr}) não pode ser igual ou anterior a ${prior.label} (${prior.time}).`,
-          }
-        }
-      }
-    }
-
-    // Check subsequent items
-    for (let i = targetIdx + 1; i < order.length; i++) {
-      const post = order[i]
-      if (post.time) {
-        const postMin = timeToMinutes(post.time)
-        if (targetMin >= postMin) {
-          return {
-            valid: false,
-            error: `Incoerência cronológica: ${target.tipoLabel} (${newTimeStr}) não pode ser igual ou posterior a ${post.label} (${post.time}).`,
-          }
-        }
-      }
-    }
-
-    return { valid: true }
-  }
 
   // ===== Lançar intervalo de 1h (colaborador não bateu o intervalo) =====
   const handleSaveIntervalo = async () => {
@@ -184,9 +180,8 @@ export function InlineEditPontoModal({
       return
     }
 
-    const inicioMin = timeToMinutes(inicio)
-    const fimMin = timeToMinutes(fim)
-    if (fimMin <= inicioMin) {
+    // Ordem cronológica dentro do par
+    if (timeToMinutes(fim) <= timeToMinutes(inicio)) {
       setErrorMessage(
         'Incoerência cronológica: o Retorno do Intervalo (' +
           fim +
@@ -197,35 +192,37 @@ export function InlineEditPontoModal({
       return
     }
 
-    // Coerência com as demais batidas do dia:
-    // - Entrada deve ser anterior à saída do intervalo
-    if (target.entradaTime && isValidHHMM(target.entradaTime)) {
-      if (timeToMinutes(target.entradaTime) >= inicioMin) {
-        setErrorMessage(
-          'Incoerência cronológica: a Entrada (' +
-            target.entradaTime +
-            ') deve ser anterior à Saída do Intervalo (' +
-            inicio +
-            ').',
-        )
-        return
-      }
+    // ===== Posição cronológica do PAR no dia =====
+    // O par (pausa_inicio + pausa_fim) é reposicionado como um bloco pela
+    // ordem real dos horários do dia — mantendo o sentido lógico:
+    // Entrada < Saída do Intervalo < Retorno do Intervalo < Saída.
+    const entrada = (target.entradaTime || '').trim()
+    const saida = (target.saidaTime || '').trim()
+
+    // Sentido lógico do ciclo, sem depender da célula clicada:
+    if (entrada && isValidHHMM(entrada) && timeToMinutes(entrada) >= timeToMinutes(inicio)) {
+      setErrorMessage(
+        'Incoerência cronológica: a Entrada (' +
+          entrada +
+          ') deve ser anterior à Saída do Intervalo (' +
+          inicio +
+          '). Nada foi gravado.',
+      )
+      return
+    }
+    if (saida && isValidHHMM(saida) && timeToMinutes(saida) <= timeToMinutes(fim)) {
+      setErrorMessage(
+        'Incoerência cronológica: o Retorno do Intervalo (' +
+          fim +
+          ') deve ser anterior à Saída (' +
+          saida +
+          '). Nada foi gravado.',
+      )
+      return
     }
 
-    // - Retorno do intervalo deve ser anterior à Saída final do dia, se existir
-    if (target.saidaTime && isValidHHMM(target.saidaTime)) {
-      if (timeToMinutes(target.saidaTime) <= fimMin) {
-        setErrorMessage(
-          'Incoerência cronológica: o Retorno do Intervalo (' +
-            fim +
-            ') deve ser anterior à Saída (' +
-            target.saidaTime +
-            ').',
-        )
-        return
-      }
-    }
-
+    // Bloco do intervalo encaixado entre Entrada e Saída já existentes:
+    // sempre gravado como pausa_inicio + pausa_fim, na posição correta do dia.
     setSavingIntervalo(true)
     try {
       await onSaveIntervalo({
@@ -277,20 +274,39 @@ export function InlineEditPontoModal({
       return
     }
 
-    const check = validateChronology(trimmedTime)
-    if (!check.valid) {
-      setErrorMessage(check.error || 'Horário inconsistente com as demais batidas do dia.')
+    // ===== ORDEM CRONOLÓGICA REAL (ajuste aprovado) =====
+    // O sistema identifica onde o horário cabe no ciclo do dia e grava com o
+    // tipo da posição correta — sem exigir que o admin apague batidas para
+    // relançar em ordem. Só bloqueia quando o horário não cabe em posição
+    // nenhuma (sentido lógico do ciclo).
+    const resultado = posicionarBatidaNoDia({
+      slotsDoDia,
+      tipoSugerido: target.tipo,
+      horaNova: trimmedTime,
+      editandoSlotExistente: hasExisting,
+    })
+
+    if (!resultado.ok) {
+      setErrorMessage(
+        resultado.erro ||
+          'Horário inconsistente com as demais batidas do dia — não coube em nenhuma posição válida do ciclo (Entrada → Saída do Intervalo → Retorno → Saída). Nada foi gravado.',
+      )
       return
     }
+
+    const tipoFinal = resultado.sequencia!.find((s) => s.situacao !== 'existente')!.tipo
 
     setSaving(true)
     try {
       await onSave({
         tipo: target.tipo,
+        tipoFinal,
         dateStr: target.dateStr,
         newTime: trimmedTime,
         justificativa: trimmedJustif,
         existingLogId: target.existingLog?.id,
+        sequenciaFinal: resultado.sequencia,
+        resumoSequencia: resultado.resumo,
       })
       onClose()
     } catch (err: any) {
@@ -436,9 +452,28 @@ export function InlineEditPontoModal({
               }}
               className="w-full px-3.5 py-2.5 text-base font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30 text-slate-900"
               placeholder="--:--"
+              aria-label="Horário da Batida"
               autoFocus
             />
           </div>
+
+          {/* Prévia da ordem cronológica (o sistema posiciona pela hora real) */}
+          {previsualizacao && previsualizacao.ok && previsualizacao.resumo && (
+            <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 text-indigo-900 text-[11px] rounded-xl flex items-start gap-2">
+              <ArrowDownUp className="w-4 h-4 text-indigo-500 flex-shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-semibold">Ordem cronológica do dia:</span>{' '}
+                <span className="font-mono font-semibold">{previsualizacao.resumo}</span>
+                {previsualizacao.tipoMudou && previsualizacao.tipoFinal && (
+                  <span className="block mt-0.5">
+                    O horário será gravado como{' '}
+                    <strong>{getLabelTipo(previsualizacao.tipoFinal)}</strong> para respeitar a
+                    sequência do ciclo.
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Justificativa Input */}
           <div className="space-y-1.5">
@@ -549,4 +584,13 @@ export function InlineEditPontoModal({
       </DialogContent>
     </Dialog>
   )
+}
+
+interface ResultadoPrevia {
+  ok: boolean
+  erro?: string
+  sequencia?: SlotReordenado[]
+  resumo?: string
+  tipoFinal?: PontoTipo
+  tipoMudou?: boolean
 }

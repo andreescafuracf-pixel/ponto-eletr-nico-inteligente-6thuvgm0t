@@ -3,6 +3,7 @@ import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
 import { getTipoMeta } from '@/lib/pontoCalculo'
+import type { SlotReordenado } from '@/lib/reordenarBatidas'
 import { localToUTCISO, getLocalMonthUTCRange } from '@/lib/dateUtils'
 import { fetchTotems } from '@/services/pontoService'
 import {
@@ -655,24 +656,28 @@ export function EspelhoPontoAssinavel({
     setIsEditModalOpen(true)
   }
 
-  // Save inline edit (create or update) WITH DOUBLE CONFIRMATION FOR ADMIN
+  // Save inline edit (create or update) WITH DOUBLE CONFIRMATION FOR ADMIN.
+  // Ordem cronológica: grava a batida com o tipoFinal definido pela posição
+  // real do horário no ciclo do dia (ajuste aprovado pelo usuário).
   const executeSaveInlineEdit = async (params: {
     tipo: PontoTipo
     dateStr: string
     newTime: string
     justificativa: string
     existingLogId?: string
+    tipoFinal?: PontoTipo
   }) => {
     if (!selectedFuncionarioId) return
     const adminEmail = (user && (user.email || (user as any).username)) || 'admin'
     const utcDateTime = localToUTCISO(params.dateStr, params.newTime)
+    const tipoGravado = params.tipoFinal || params.tipo
 
     if (params.existingLogId) {
       const updated = await pb.collection('ponto_logs').update<PontoLog>(params.existingLogId, {
         data_hora_servidor: utcDateTime,
         data_hora_cliente: utcDateTime,
         tipo_entrada: 'Manual',
-        tipo: params.tipo,
+        tipo: tipoGravado,
         origem_registro: 'manual',
         justificativa: params.justificativa,
         registrado_por: adminEmail,
@@ -680,13 +685,13 @@ export function EspelhoPontoAssinavel({
 
       setLogs((prev) => prev.map((l) => (l.id === updated.id ? updated : l)))
     } else {
-      const localId = `manual-inline-${selectedFuncionarioId}-${params.dateStr}-${params.tipo}-${Date.now()}`
+      const localId = `manual-inline-${selectedFuncionarioId}-${params.dateStr}-${tipoGravado}-${Date.now()}`
       const created = await pb.collection('ponto_logs').create<PontoLog>({
         funcionario_id: selectedFuncionarioId,
         data_hora_servidor: utcDateTime,
         data_hora_cliente: utcDateTime,
         tipo_entrada: 'Manual',
-        tipo: params.tipo,
+        tipo: tipoGravado,
         dispositivo_origem: 'painel-admin-espelho-inline',
         geolocalizacao: 'Edição Inline Espelho de Ponto',
         sincronizado: true,
@@ -699,7 +704,7 @@ export function EspelhoPontoAssinavel({
       setLogs((prev) => [...prev, created])
     }
 
-    const meta = getTipoMeta(params.tipo)
+    const meta = getTipoMeta(tipoGravado)
     setFeedbackMessage({
       type: 'success',
       text: `Horário de ${meta.label} (${params.newTime}) atualizado com sucesso no dia ${params.dateStr.split('-').reverse().join('/')}. Registrado na auditoria.`,
@@ -714,24 +719,33 @@ export function EspelhoPontoAssinavel({
     newTime: string
     justificativa: string
     existingLogId?: string
+    tipoFinal?: PontoTipo
+    sequenciaFinal?: SlotReordenado[]
+    resumoSequencia?: string
   }): Promise<void> => {
     return new Promise((resolve, reject) => {
-      const meta = getTipoMeta(params.tipo)
+      const meta = getTipoMeta(params.tipoFinal || params.tipo)
       const actionName = params.existingLogId ? 'Alteração de Horário' : 'Novo Lançamento na Folha'
+      const details: { label: string; value: string }[] = [
+        { label: 'Colaborador', value: selectedFuncionario?.nome || '—' },
+        { label: 'Data', value: params.dateStr.split('-').reverse().join('/') },
+        { label: 'Tipo de Batida', value: meta.label },
+        { label: 'Novo Horário', value: params.newTime },
+      ]
+      if (params.resumoSequencia) {
+        details.push({ label: 'Ordem Cronológica do Dia', value: params.resumoSequencia })
+      }
+      details.push(
+        { label: 'Justificativa', value: params.justificativa },
+        {
+          label: 'Administrador Responsável',
+          value: (user && (user.email || user.name)) || 'admin',
+        },
+      )
       setDoubleConfirmAction({
         title: `Confirmar ${actionName}?`,
         description: `Você está alterando o ponto de ${selectedFuncionario?.nome || 'colaborador'}.`,
-        details: [
-          { label: 'Colaborador', value: selectedFuncionario?.nome || '—' },
-          { label: 'Data', value: params.dateStr.split('-').reverse().join('/') },
-          { label: 'Tipo de Batida', value: meta.label },
-          { label: 'Novo Horário', value: params.newTime },
-          { label: 'Justificativa', value: params.justificativa },
-          {
-            label: 'Administrador Responsável',
-            value: (user && (user.email || user.name)) || 'admin',
-          },
-        ],
+        details,
         confirmText: 'Confirmar e Gravar na Auditoria',
         variant: 'primary',
         onConfirm: async () => {

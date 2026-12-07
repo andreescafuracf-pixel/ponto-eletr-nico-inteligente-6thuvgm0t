@@ -1,7 +1,13 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import type { Funcionario, PontoTipo } from '@/types/ponto'
 import pb from '@/lib/pocketbase/client'
 import { localToUTCISO, getTodayYMD } from '@/lib/dateUtils'
+import {
+  ordenarCicloCronologicamente,
+  formatarSequenciaCompleta,
+  OrdenacaoInvalidaError,
+} from '@/lib/reordenarBatidas'
+import { ArrowDownUp } from 'lucide-react'
 import {
   CalendarDays,
   Clock,
@@ -56,7 +62,7 @@ export function ManualFullDayTab({
   const [validationCache, setValidationCache] = useState<
     { tipo: PontoTipo; hora: string }[] | null
   >(null)
-
+  const [reordenouAviso, setReordenouAviso] = useState<string | null>(null)
   // Quick preset helper
   const applyPreset = (preset: 'padrao8h' | 'manha' | 'limpar') => {
     setErrorMessage(null)
@@ -92,6 +98,8 @@ export function ManualFullDayTab({
     valid: boolean
     error?: string
     itemsToCreate?: { tipo: PontoTipo; hora: string }[]
+    reordenou?: boolean
+    resumoFinal?: string
   } => {
     const rawItems: { tipo: PontoTipo; hora: string; label: string }[] = []
 
@@ -120,8 +128,7 @@ export function ManualFullDayTab({
       return { valid: false, error: 'Preencha pelo menos um horário para lançar o ponto.' }
     }
 
-    // Interval consistency rules:
-    // If only one interval part is filled
+    // Regra de completude do par do intervalo (mantida):
     if (form.pausaInicio.trim() && !form.pausaFim.trim() && form.saida.trim()) {
       return {
         valid: false,
@@ -136,30 +143,31 @@ export function ManualFullDayTab({
       }
     }
 
-    // Chronological order verification
-    // Convert HH:MM to minutes
-    const toMinutes = (hhmm: string): number => {
-      const [h, m] = hhmm.split(':').map((v) => parseInt(v, 10))
-      return (h || 0) * 60 + (m || 0)
-    }
-
-    for (let i = 0; i < rawItems.length - 1; i++) {
-      const current = rawItems[i]
-      const next = rawItems[i + 1]
-      const minCurrent = toMinutes(current.hora)
-      const minNext = toMinutes(next.hora)
-
-      if (minCurrent >= minNext) {
-        return {
-          valid: false,
-          error: `Incoerência cronológica: "${current.label}" (${current.hora}) não pode ser igual ou posterior a "${next.label}" (${next.hora}). A sequência correta deve ser: Entrada < Saída para intervalo < Retorno do intervalo < Saída.`,
-        }
+    // ===== ORDEM CRONOLÓGICA REAL (ajuste aprovado) =====
+    // O sistema ordena as batidas pelos horários digitados (não pela ordem
+    // preenchida) e grava cada uma com o tipo da posição correta do ciclo.
+    // Bloqueia apenas quando a sequência não fecha no sentido lógico.
+    try {
+      const ciclo = ordenarCicloCronologicamente(
+        rawItems.map((r) => ({ tipo: r.tipo, hora: r.hora })),
+      )
+      // Reordenação: o tipo gravado em cada hora difere do campo onde foi digitado
+      // (ou um tipo novo apareceu porque o campo estava em branco).
+      const reordenou = ciclo.some((s) => {
+        const typed = rawItems.find((r) => r.tipo === s.tipo)
+        return !typed || typed.hora !== s.hora
+      })
+      return {
+        valid: true,
+        itemsToCreate: ciclo,
+        reordenou,
+        resumoFinal: formatarSequenciaCompleta(ciclo),
       }
-    }
-
-    return {
-      valid: true,
-      itemsToCreate: rawItems.map((r) => ({ tipo: r.tipo, hora: r.hora })),
+    } catch (err) {
+      if (err instanceof OrdenacaoInvalidaError) {
+        return { valid: false, error: err.message }
+      }
+      throw err
     }
   }
 
@@ -192,9 +200,17 @@ export function ManualFullDayTab({
       return
     }
 
+    // Sequência efetiva que será gravada (já na ordem cronológica).
+    const sequenciaFinal = validation.itemsToCreate || []
+
     // Step 1: Open double confirmation dialog if not confirmed yet
     if (!confirmStep) {
-      setValidationCache(validation.itemsToCreate)
+      setValidationCache(sequenciaFinal)
+      setReordenouAviso(
+        validation.reordenou
+          ? `Ajuste automático aplicado — os horários serão gravados na ordem cronológica: ${validation.resumoFinal}.`
+          : null,
+      )
       setConfirmStep(true)
       return
     }
@@ -316,6 +332,18 @@ export function ManualFullDayTab({
           <div className="space-y-0.5">
             <span className="font-semibold block">Atenção no preenchimento:</span>
             <span>{errorMessage}</span>
+          </div>
+        </div>
+      )}
+
+      {reordenouAviso && (
+        <div className="p-3.5 bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs rounded-xl flex items-start gap-2.5">
+          <ArrowDownUp className="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <span className="font-semibold block">
+              O sistema posicionou as batidas na ordem cronológica correta:
+            </span>
+            <span>{reordenouAviso}</span>
           </div>
         </div>
       )}

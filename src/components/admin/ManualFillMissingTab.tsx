@@ -3,6 +3,8 @@ import type { Funcionario, PontoLog, PontoTipo } from '@/types/ponto'
 import pb from '@/lib/pocketbase/client'
 import { extractTimeHHMM, getTipoMeta, calculateDailyWorkHours } from '@/lib/pontoCalculo'
 import { localToUTCISO, getLocalDayUTCRange, getTodayYMD } from '@/lib/dateUtils'
+import { posicionarBatidaNoDia, type BatidaSlot } from '@/lib/reordenarBatidas'
+import { ArrowDownUp } from 'lucide-react'
 import {
   UserCheck,
   CalendarDays,
@@ -128,59 +130,36 @@ export function ManualFillMissingTab({
     return (h || 0) * 60 + (m || 0)
   }
 
-  // Validation helper across existing + newly typed times
+  // Validation helper across existing + newly typed times.
+  // Ordem cronológica real: descobre em que posição do ciclo o horário cabe
+  // (tipo final pode diferir do campo digitado). Erro apenas quando não cabe
+  // em posição nenhuma — nada é gravado nesse caso.
   const validateChronology = (
     targetTipo: PontoTipo,
     newTimeStr: string,
-  ): { valid: boolean; error?: string } => {
-    const targetMin = toMinutes(newTimeStr)
+  ): { valid: boolean; error?: string; tipoFinal?: PontoTipo } => {
+    const slotsDoDia: BatidaSlot[] = (
+      ['entrada', 'pausa_inicio', 'pausa_fim', 'saida'] as PontoTipo[]
+    ).map((t) => ({
+      tipo: t,
+      hora: existingByTipo[t]
+        ? extractTimeHHMM(existingByTipo[t]!.data_hora_servidor)
+        : slots[t].time.trim(),
+    }))
 
-    // Build timeline of all known points (existing or being launched)
-    // Order: entrada -> pausa_inicio -> pausa_fim -> saida
-    const order: PontoTipo[] = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
-    const targetIdx = order.indexOf(targetTipo)
-
-    // Check preceding slots: all must be earlier than newTimeStr
-    for (let i = 0; i < targetIdx; i++) {
-      const priorTipo = order[i]
-      const priorLog = existingByTipo[priorTipo]
-      const priorTyped = slots[priorTipo].time
-
-      const priorTime = priorLog ? extractTimeHHMM(priorLog.data_hora_servidor) : priorTyped
-      if (priorTime) {
-        const priorMin = toMinutes(priorTime)
-        if (targetMin <= priorMin) {
-          const priorMeta = getTipoMeta(priorTipo)
-          const targetMeta = getTipoMeta(targetTipo)
-          return {
-            valid: false,
-            error: `Incoerência cronológica: ${targetMeta.label} (${newTimeStr}) não pode ser igual ou anterior a ${priorMeta.label} (${priorTime}).`,
-          }
-        }
-      }
+    const resultado = posicionarBatidaNoDia({
+      slotsDoDia,
+      tipoSugerido: targetTipo,
+      horaNova: newTimeStr,
+      // Se o slot alvo já tem log existente, este lançamento é uma correção
+      // dele (mesma situação do espelho inline).
+      editandoSlotExistente: !!existingByTipo[targetTipo],
+    })
+    if (!resultado.ok) {
+      return { valid: false, error: resultado.erro }
     }
-
-    // Check subsequent slots: all must be later than newTimeStr
-    for (let i = targetIdx + 1; i < order.length; i++) {
-      const postTipo = order[i]
-      const postLog = existingByTipo[postTipo]
-      const postTyped = slots[postTipo].time
-
-      const postTime = postLog ? extractTimeHHMM(postLog.data_hora_servidor) : postTyped
-      if (postTime) {
-        const postMin = toMinutes(postTime)
-        if (targetMin >= postMin) {
-          const postMeta = getTipoMeta(postTipo)
-          const targetMeta = getTipoMeta(targetTipo)
-          return {
-            valid: false,
-            error: `Incoerência cronológica: ${targetMeta.label} (${newTimeStr}) não pode ser igual ou posterior a ${postMeta.label} (${postTime}).`,
-          }
-        }
-      }
-    }
-
-    return { valid: true }
+    const nova = resultado.sequencia!.find((s) => s.situacao !== 'existente')
+    return { valid: true, tipoFinal: nova?.tipo }
   }
 
   // Handle saving a single missing slot WITH DOUBLE CONFIRMATION FOR ADMIN
@@ -215,7 +194,8 @@ export function ManualFillMissingTab({
       return
     }
 
-    // Validate chronology
+    // Validate chronology (ordem cronológica real — o tipo final pode diferir
+    // do campo onde o admin digitou o horário)
     const check = validateChronology(tipo, timeVal)
     if (!check.valid) {
       setSlots((prev) => ({
@@ -224,9 +204,10 @@ export function ManualFillMissingTab({
       }))
       return
     }
+    const tipoGravado = check.tipoFinal || tipo
 
     // Step 2 double confirmation for single slot
-    const meta = getTipoMeta(tipo)
+    const meta = getTipoMeta(tipoGravado)
     const confirmed = window.confirm(
       `Confirmar gravação do horário de ${meta.label} (${timeVal}) no dia ${selectedDate.split('-').reverse().join('/')}? Esta ação ficará registrada na auditoria.`,
     )
@@ -237,7 +218,7 @@ export function ManualFillMissingTab({
     setSavingSlot(tipo)
     const adminEmail = currentUserEmail || 'admin'
     const utcDateTime = localToUTCISO(selectedDate, timeVal)
-    const localId = `manual-missing-${selectedFuncionarioId}-${selectedDate}-${tipo}-${Date.now()}`
+    const localId = `manual-missing-${selectedFuncionarioId}-${selectedDate}-${tipoGravado}-${Date.now()}`
 
     try {
       await pb.collection('ponto_logs').create({
@@ -245,7 +226,7 @@ export function ManualFillMissingTab({
         data_hora_servidor: utcDateTime,
         data_hora_cliente: utcDateTime,
         tipo_entrada: 'Manual',
-        tipo: tipo,
+        tipo: tipoGravado,
         dispositivo_origem: 'painel-admin-completar-branco',
         geolocalizacao: 'Lançamento Manual Admin (Completar Horários)',
         sincronizado: true,
@@ -260,8 +241,12 @@ export function ManualFillMissingTab({
         ...prev,
         [tipo]: { time: '', justificativa: '', error: undefined },
       }))
-      const meta = getTipoMeta(tipo)
-      setGeneralSuccess(`Horário de ${meta.label} (${timeVal}) lançado com sucesso!`)
+      const metaGravado = getTipoMeta(tipoGravado)
+      setGeneralSuccess(
+        tipoGravado !== tipo
+          ? `Horário ${timeVal} lançado como ${metaGravado.label} (ordem cronológica do dia).`
+          : `Horário de ${metaGravado.label} (${timeVal}) lançado com sucesso!`,
+      )
       await fetchDayLogs()
       onSuccess(selectedDate, selectedFuncionarioId)
     } catch (err: any) {
@@ -285,8 +270,10 @@ export function ManualFillMissingTab({
       return
     }
 
-    // Gather filled missing slots
-    const toSave: { tipo: PontoTipo; hora: string; justificativa: string }[] = []
+    // Gather filled missing slots — a ordem cronológica do LOTE é calculada
+    // em uma passada única (todos os horários digitados + existentes), então
+    // cada batida recebe o tipo da posição correta do ciclo.
+    const digitados: { tipo: PontoTipo; hora: string; justificativa: string }[] = []
 
     for (const tipo of missingTypes) {
       const timeVal = slots[tipo].time.trim()
@@ -298,14 +285,52 @@ export function ManualFillMissingTab({
           )
           return
         }
-        // Validate chronology
-        const check = validateChronology(tipo, timeVal)
-        if (!check.valid) {
-          setGeneralError(check.error || 'Erro de cronologia.')
-          return
-        }
-        toSave.push({ tipo, hora: timeVal, justificativa: justVal })
+        digitados.push({ tipo, hora: timeVal, justificativa: justVal })
       }
+    }
+
+    if (digitados.length === 0) {
+      setGeneralError('Preencha ao menos um dos horários em branco antes de salvar todos.')
+      return
+    }
+
+    // Monta o estado completo do dia: batidas existentes + horários digitados.
+    const slotsDoDiaLote: BatidaSlot[] = (
+      ['entrada', 'pausa_inicio', 'pausa_fim', 'saida'] as PontoTipo[]
+    ).map((t) => ({
+      tipo: t,
+      hora: existingByTipo[t]
+        ? extractTimeHHMM(existingByTipo[t]!.data_hora_servidor)
+        : slots[t].time.trim(),
+    }))
+
+    // Posiciona cada horário digitado, um por um (a cada posição atribuída,
+    // o slot passa a fazer parte do estado do dia).
+    let toSave: { tipo: PontoTipo; hora: string; justificativa: string }[] = []
+    let reordenouLote = false
+    try {
+      const estadoAtual = [...slotsDoDiaLote]
+      const ordenados = [...digitados].sort((a, b) => toMinutes(a.hora) - toMinutes(b.hora))
+      for (const d of ordenados) {
+        const resultado = posicionarBatidaNoDia({
+          slotsDoDia: estadoAtual,
+          tipoSugerido: d.tipo,
+          horaNova: d.hora,
+        })
+        if (!resultado.ok) {
+          throw new Error(resultado.erro || 'Erro de cronologia.')
+        }
+        const nova = resultado.sequencia!.find((s) => s.situacao !== 'existente')!
+        if (nova.tipo !== d.tipo) reordenouLote = true
+        toSave.push({ tipo: nova.tipo, hora: d.hora, justificativa: d.justificativa })
+        // Atualiza o estado com o slot recém-posicionado
+        const idx = estadoAtual.findIndex((s) => s.tipo === nova.tipo)
+        if (idx >= 0) estadoAtual[idx] = { tipo: nova.tipo, hora: d.hora }
+      }
+      toSave = toSave.sort((a, b) => toMinutes(a.hora) - toMinutes(b.hora))
+    } catch (err: any) {
+      setGeneralError(err.message || 'Erro de cronologia — nada foi gravado.')
+      return
     }
 
     if (toSave.length === 0) {
@@ -313,9 +338,17 @@ export function ManualFillMissingTab({
       return
     }
 
-    // Step 2 double confirmation prompt:
+    // Step 2 double confirmation prompt (mostra a ordem cronológica final):
+    const resumoLote = toSave
+      .map((item) => `${getTipoMeta(item.tipo).label} ${item.hora}`)
+      .join(' · ')
     const confirmed = window.confirm(
-      `Confirmar lançamento de ${toSave.length} horário(s) no dia ${selectedDate.split('-').reverse().join('/')}? Esta ação ficará registrada na auditoria.`,
+      `Confirmar lançamento de ${toSave.length} horário(s) no dia ${selectedDate.split('-').reverse().join('/')}?` +
+        `\n\nOrdem cronológica do dia: ${resumoLote}` +
+        (reordenouLote
+          ? '\n\nOs horários foram reordenados automaticamente para a posição correta do ciclo.'
+          : '') +
+        `\n\nEsta ação ficará registrada na auditoria.`,
     )
     if (!confirmed) {
       return
@@ -352,7 +385,9 @@ export function ManualFillMissingTab({
         pausa_fim: { time: '', justificativa: '' },
         saida: { time: '', justificativa: '' },
       })
-      setGeneralSuccess(`${toSave.length} horário(s) faltante(s) lançado(s) com sucesso!`)
+      setGeneralSuccess(
+        `${toSave.length} horário(s) faltante(s) lançado(s) com sucesso na ordem cronológica do dia!`,
+      )
       await fetchDayLogs()
       onSuccess(selectedDate, selectedFuncionarioId)
     } catch (err: any) {
