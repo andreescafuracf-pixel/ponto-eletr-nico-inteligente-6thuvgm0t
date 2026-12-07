@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import type { PontoLog, PontoTipo } from '@/types/ponto'
+import type { PontoLog } from '@/types/ponto'
+import type { PontoTipo } from '@/lib/reordenarBatidas'
 import {
   Dialog,
   DialogContent,
@@ -10,9 +11,11 @@ import {
 } from '@/components/ui/dialog'
 import { getTipoMeta } from '@/lib/pontoCalculo'
 import {
-  posicionarBatidaNoDia,
-  formatarParIntervalo,
+  realocarBatidaNoDia,
+  CORES_TIPO,
   getLabelTipo,
+  CICLO_ORDEM,
+  formatarSequenciaCompleta,
   type BatidaSlot,
   type SlotReordenado,
 } from '@/lib/reordenarBatidas'
@@ -25,6 +28,7 @@ import {
   Calendar,
   Hourglass,
   ArrowDownUp,
+  Wand2,
 } from 'lucide-react'
 import {
   IntervaloRapidoPanel,
@@ -47,6 +51,11 @@ export interface InlineEditTarget {
   pausaInicioTime?: string | null
   pausaFimTime?: string | null
   saidaTime?: string | null
+  // ids dos registros existentes (permitem reclassificação via update)
+  entradaLogId?: string | null
+  pausaInicioLogId?: string | null
+  pausaFimLogId?: string | null
+  saidaLogId?: string | null
 }
 
 interface InlineEditPontoModalProps {
@@ -66,6 +75,18 @@ interface InlineEditPontoModalProps {
     /** Sequência final do dia após a reordenação — exibida na dupla confirmação. */
     sequenciaFinal?: SlotReordenado[]
     resumoSequencia?: string
+    /**
+     * Batidas existentes que mudaram de rótulo pela reclassificação
+     * cronológica (situacao === 'reposicionada') — gravadas via update
+     * na dupla confirmação, mantendo justificativa, marca Manual (*) e
+     * registrado_por.
+     */
+    relabels?: {
+      logId?: string
+      hora: string
+      tipoAnterior?: PontoTipo
+      tipoNovo: PontoTipo
+    }[]
   }) => Promise<void>
   onDelete: (existingLogId: string, justificativa: string) => Promise<void>
   onSaveIntervalo?: (params: {
@@ -100,6 +121,8 @@ export function InlineEditPontoModal({
   const [showIntervaloPanel, setShowIntervaloPanel] = useState(false)
   const [intervalo, setIntervalo] = useState<IntervaloPainelValue | null>(null)
   const [savingIntervalo, setSavingIntervalo] = useState(false)
+  /** Override de rótulo por linha (hora → tipo), decidido na prévia editável. */
+  const [tiposOverride, setTiposOverride] = useState<Record<string, PontoTipo>>({})
 
   useEffect(() => {
     if (target) {
@@ -110,41 +133,66 @@ export function InlineEditPontoModal({
       setShowIntervaloPanel(false)
       setIntervalo(null)
       setSavingIntervalo(false)
+      setTiposOverride({})
     }
   }, [target, open])
 
   const slotsDoDia: BatidaSlot[] = useMemo(() => {
     if (!target) return []
     return [
-      { tipo: 'entrada' as PontoTipo, hora: target.entradaTime || '' },
-      { tipo: 'pausa_inicio' as PontoTipo, hora: target.pausaInicioTime || '' },
-      { tipo: 'pausa_fim' as PontoTipo, hora: target.pausaFimTime || '' },
-      { tipo: 'saida' as PontoTipo, hora: target.saidaTime || '' },
+      {
+        tipo: 'entrada' as PontoTipo,
+        hora: target.entradaTime || '',
+        logId: target.entradaLogId,
+      },
+      {
+        tipo: 'pausa_inicio' as PontoTipo,
+        hora: target.pausaInicioTime || '',
+        logId: target.pausaInicioLogId,
+      },
+      {
+        tipo: 'pausa_fim' as PontoTipo,
+        hora: target.pausaFimTime || '',
+        logId: target.pausaFimLogId,
+      },
+      {
+        tipo: 'saida' as PontoTipo,
+        hora: target.saidaTime || '',
+        logId: target.saidaLogId,
+      },
     ]
   }, [target])
 
-  // Prévia da posição cronológica do horário digitado, ao vivo (não bloqueia digitação)
+  // Prévia da posição cronológica do horário digitado, ao vivo (não bloqueia digitação).
+  // Usa a realocação COM relabel completo do dia: quando o horário cai antes de
+  // batidas já existentes (ex.: Entrada 08:00 num dia que o totem gravou
+  // "Entrada 11:32 · Saída do Intervalo 16:57"), as batidas existentes são
+  // reclassificadas pela ordem — 08:00 Entrada · 11:32 Saída do Intervalo ·
+  // 16:57 Retorno do Intervalo — e o admin ainda pode ajustar o rótulo de
+  // qualquer linha na prévia antes de gravar.
   const previsualizacao: ResultadoPrevia = useMemo(() => {
     if (!target || !/^\d{2}:\d{2}$/.test(time.trim())) return null
     const tipoAtual = target.tipo
     const editandoExistente = !!target.existingLog
-    const r = posicionarBatidaNoDia({
+    const r = realocarBatidaNoDia({
       slotsDoDia,
       tipoSugerido: tipoAtual,
       horaNova: time.trim(),
       editandoSlotExistente: editandoExistente,
     })
     if (!r.ok) return { ok: false, erro: r.erro }
-    const seq = r.sequencia!
-    const nova = seq.find((s) => s.situacao !== 'existente')
+    const seq = r.sequencia!.map((s) => ({ ...s, tipo: tiposOverride[s.hora] || s.tipo }))
+    const nova = seq.find((s) => s.situacao === 'nova')
+    const reposicionadas = seq.filter((s) => s.situacao === 'reposicionada')
     return {
       ok: true,
       sequencia: seq,
       resumo: r.resumo!,
       tipoFinal: nova?.tipo,
       tipoMudou: !!nova && nova.tipo !== tipoAtual,
+      reposicionadas,
     }
-  }, [target, time, slotsDoDia])
+  }, [target, time, slotsDoDia, tiposOverride])
 
   if (!target) return null
 
@@ -274,19 +322,18 @@ export function InlineEditPontoModal({
       return
     }
 
-    // ===== ORDEM CRONOLÓGICA REAL (ajuste aprovado) =====
-    // O sistema identifica onde o horário cabe no ciclo do dia e grava com o
-    // tipo da posição correta — sem exigir que o admin apague batidas para
-    // relançar em ordem. Só bloqueia quando o horário não cabe em posição
-    // nenhuma (sentido lógico do ciclo).
-    const resultado = posicionarBatidaNoDia({
+    // ===== ORDEM CRONOLÓGICA REAL com RELABEL COMPLETO DO DIA (v0.0.30) =====
+    // O sistema posiciona o horário pela hora real e RECLASSIFICA as batidas
+    // existentes pela ordem do ciclo (sem apagar nada). Só bloqueia quando a
+    // sequência resultante não fecha no sentido lógico — nada é gravado.
+    const resultado = realocarBatidaNoDia({
       slotsDoDia,
       tipoSugerido: target.tipo,
       horaNova: trimmedTime,
       editandoSlotExistente: hasExisting,
     })
 
-    if (!resultado.ok) {
+    if (!resultado.ok || !resultado.sequencia) {
       setErrorMessage(
         resultado.erro ||
           'Horário inconsistente com as demais batidas do dia — não coube em nenhuma posição válida do ciclo (Entrada → Saída do Intervalo → Retorno → Saída). Nada foi gravado.',
@@ -294,7 +341,20 @@ export function InlineEditPontoModal({
       return
     }
 
-    const tipoFinal = resultado.sequencia!.find((s) => s.situacao !== 'existente')!.tipo
+    const sequenciaFinal: SlotReordenado[] = resultado.sequencia.map((s) => ({
+      ...s,
+      tipo: tiposOverride[s.hora] || s.tipo,
+    }))
+
+    const tipoFinal = sequenciaFinal.find((s) => s.situacao === 'nova')!.tipo
+    const relabels = sequenciaFinal
+      .filter((s) => s.situacao === 'reposicionada')
+      .map((s) => ({
+        logId: s.logId,
+        hora: s.hora,
+        tipoAnterior: s.tipoAnterior,
+        tipoNovo: s.tipo,
+      }))
 
     setSaving(true)
     try {
@@ -305,8 +365,9 @@ export function InlineEditPontoModal({
         newTime: trimmedTime,
         justificativa: trimmedJustif,
         existingLogId: target.existingLog?.id,
-        sequenciaFinal: resultado.sequencia,
-        resumoSequencia: resultado.resumo,
+        sequenciaFinal,
+        resumoSequencia: formatarSequenciaCompleta(sequenciaFinal),
+        relabels,
       })
       onClose()
     } catch (err: any) {
@@ -457,21 +518,94 @@ export function InlineEditPontoModal({
             />
           </div>
 
-          {/* Prévia da ordem cronológica (o sistema posiciona pela hora real) */}
-          {previsualizacao && previsualizacao.ok && previsualizacao.resumo && (
-            <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 text-indigo-900 text-[11px] rounded-xl flex items-start gap-2">
-              <ArrowDownUp className="w-4 h-4 text-indigo-500 flex-shrink-0 mt-0.5" />
-              <div className="leading-relaxed">
-                <span className="font-semibold">Ordem cronológica do dia:</span>{' '}
-                <span className="font-mono font-semibold">{previsualizacao.resumo}</span>
-                {previsualizacao.tipoMudou && previsualizacao.tipoFinal && (
-                  <span className="block mt-0.5">
-                    O horário será gravado como{' '}
-                    <strong>{getLabelTipo(previsualizacao.tipoFinal)}</strong> para respeitar a
-                    sequência do ciclo.
-                  </span>
-                )}
+          {/* Prévia EDITÁVEL da ordem final do dia (reclassificação cronológica) */}
+          {previsualizacao && previsualizacao.ok && previsualizacao.sequencia && (
+            <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2">
+              <div className="text-[11px] font-semibold text-indigo-900 flex items-center gap-1.5">
+                <ArrowDownUp className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Ordem final do dia (prévia — gravada ao confirmar):</span>
               </div>
+              <ul className="space-y-1" aria-label="Prévia da ordem final do dia">
+                {previsualizacao.sequencia.map((s, i) => {
+                  const isNova = s.situacao === 'nova'
+                  const isReposicionada = s.situacao === 'reposicionada'
+                  return (
+                    <li
+                      key={`${s.hora}-${i}`}
+                      className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[11px] ${
+                        isNova
+                          ? 'bg-white border-indigo-300 shadow-2xs'
+                          : isReposicionada
+                            ? 'bg-amber-50/60 border-amber-200'
+                            : 'bg-white/60 border-slate-200'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full flex-shrink-0"
+                          style={{ backgroundColor: CORES_TIPO[s.tipo] }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-mono font-bold text-slate-900">{s.hora}</span>
+                        {isNova ? (
+                          <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 border border-indigo-200 rounded-full px-1.5">
+                            nova
+                          </span>
+                        ) : isReposicionada ? (
+                          <span
+                            className="text-[10px] font-bold text-amber-700 bg-amber-100 border border-amber-300 rounded-full px-1.5"
+                            title={`Antes: ${getLabelTipo(s.tipoAnterior!)}`}
+                          >
+                            {getLabelTipo(s.tipoAnterior!)} →
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">já registrada</span>
+                        )}
+                      </span>
+                      <label className="flex items-center gap-1 flex-shrink-0">
+                        <span className="sr-only" id={`lbl-previa-${s.hora}-${i}`}>
+                          Tipo da batida das {s.hora}
+                        </span>
+                        <select
+                          aria-labelledby={`lbl-previa-${s.hora}-${i}`}
+                          value={s.tipo}
+                          onChange={(e) =>
+                            setTiposOverride((prev) => ({
+                              ...prev,
+                              [s.hora]: e.target.value as PontoTipo,
+                            }))
+                          }
+                          className={`text-[11px] font-semibold rounded-lg border px-1.5 py-0.5 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-400/40 ${
+                            s.tipo !== s.tipoAnterior && s.tipoAnterior
+                              ? 'border-amber-300 text-amber-800'
+                              : 'border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {CICLO_ORDEM.map((t) => (
+                            <option key={t} value={t}>
+                              {getLabelTipo(t)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </li>
+                  )
+                })}
+              </ul>
+              {relabelPendentes.length > 0 && (
+                <p className="text-[10px] text-amber-800 leading-relaxed">
+                  <Wand2 className="w-3 h-3 inline -mt-0.5" /> {relabelPendentes.length} batida(s)
+                  já gravada(s) serão reclassificada(s) — nada é apagado; a justificativa, a marca
+                  Manual (*) e o administrador responsável são mantidos.
+                </p>
+              )}
+              {previsualizacao.tipoMudou && previsualizacao.tipoFinal && (
+                <p className="text-[11px] text-indigo-900 leading-relaxed">
+                  O horário digitado será gravado como{' '}
+                  <strong>{getLabelTipo(previsualizacao.tipoFinal)}</strong> para respeitar a
+                  sequência do ciclo.
+                </p>
+              )}
             </div>
           )}
 
@@ -593,4 +727,5 @@ interface ResultadoPrevia {
   resumo?: string
   tipoFinal?: PontoTipo
   tipoMudou?: boolean
+  reposicionadas?: SlotReordenado[]
 }

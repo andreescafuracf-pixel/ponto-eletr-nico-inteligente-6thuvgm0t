@@ -21,6 +21,8 @@ export interface BatidaSlot {
   tipo: PontoTipo
   /** HH:MM (vazio/em branco = slot sem batida) */
   hora: string
+  /** id do registro no banco, quando a batida já foi gravada (permite relabel via update). */
+  logId?: string
 }
 
 export interface SlotReordenado extends BatidaSlot {
@@ -30,6 +32,8 @@ export interface SlotReordenado extends BatidaSlot {
    * posição porque outra batida entrou antes dela.
    */
   situacao: 'existente' | 'nova' | 'reposicionada'
+  /** Tipo original do registro (antes da reclassificação) — para exibir "Entrada → Saída do Intervalo". */
+  tipoAnterior?: PontoTipo
 }
 
 export interface ResultadoReordenacao {
@@ -298,6 +302,17 @@ export function realocarBatidaNoDia(params: {
   ]
   todos.sort((a, b) => toMinutos(a.hora) - toMinutos(b.hora))
 
+  if (todos.length > CICLO_ORDEM.length) {
+    return {
+      ok: false,
+      erro:
+        `O dia já tem ${preenchidos.length} batida(s) do ciclo registrada(s) ` +
+        `(${preenchidos.map((s) => `${LABELS[s.tipo]} ${s.hora}`).join(', ')}) e suporta no ` +
+        `máximo ${CICLO_ORDEM.length} — o horário ${horaNova} não cabe em nenhuma posição, ` +
+        `mesmo reclassificando. Edite ou remova uma das batidas existentes — nada foi gravado.`,
+    }
+  }
+
   for (let i = 0; i < todos.length - 1; i++) {
     if (toMinutos(todos[i].hora) >= toMinutos(todos[i + 1].hora)) {
       return {
@@ -317,7 +332,107 @@ export function realocarBatidaNoDia(params: {
     tipo: CICLO_ORDEM[i],
     hora: d.hora,
     situacao: d.existente ? (CICLO_ORDEM[i] === d.tipo ? 'existente' : 'reposicionada') : 'nova',
+    tipoAnterior: d.existente && CICLO_ORDEM[i] !== d.tipo ? d.tipo : undefined,
   }))
+
+  // Coerência de rótulos resultantes (ex.: Retorno do Intervalo sem Saída do
+  // Intervalo não faz sentido no mundo real) — o admin pode corrigir na prévia.
+  const erroCoerencia = validarCoerenciaRelabel(sequencia)
+  if (erroCoerencia) return { ok: false, erro: erroCoerencia }
+
+  const resumo = sequencia.map((s) => `${LABELS[s.tipo]} ${s.hora}`).join(' · ')
+  return { ok: true, sequencia, resumo }
+}
+
+/**
+ * Casos especiais que o relabel cronológico puro NÃO cobre — o admin decide
+ * na prévia (o relabel assume que a ordem temporal define o rótulo):
+ *
+ *  - <4 batidas com "buraco" de tipo no meio (ex.: Entrada 08:00 + Saída
+ *    17:00 → ok; mas Entrada 08:00 + Saída do Intervalo 09:00 deixaria o dia
+ *    sem saída final — válido e mantido, intervalo em aberto);
+ *  - Retorno do Intervalo sem Saída do Intervalo (impossível no mundo real);
+ *  - mais batidas do que posições do ciclo (rejeitado — nada gravado).
+ */
+function validarCoerenciaRelabel(sequencia: SlotReordenado[]): string | null {
+  const temPausaFim = sequencia.some((s) => s.tipo === 'pausa_fim')
+  const temPausaInicio = sequencia.some((s) => s.tipo === 'pausa_inicio')
+  if (temPausaFim && !temPausaInicio) {
+    return (
+      'A sequência resultante tem Retorno do Intervalo sem Saída do Intervalo. ' +
+      'Ajuste o horário ou os rótulos na prévia — nada foi gravado.'
+    )
+  }
+  return null
+}
+
+/**
+ * Realocação de um LOTE de horários digitados de uma vez (aba Completar em
+ * Branco — "Salvar Todos"): existentes + todos os digitados são ordenados
+ * pela hora real e cada posição cronológica recebe o rótulo do ciclo.
+ * Permite override manual de rótulo por horário (tiposOverride, chaveado
+ * pela hora HH:MM) decidido na prévia do painel.
+ */
+export function realocarLoteNoDia(params: {
+  slotsDoDia: BatidaSlot[]
+  /** Horários digitados no formulário (o tipo do campo é só sugestão). */
+  novos: { tipoSugerido: PontoTipo; hora: string }[]
+  /** Override de rótulo por hora (da prévia editável), chaveado por HH:MM. */
+  tiposOverride?: Record<string, PontoTipo>
+}): ResultadoReordenacao {
+  const { slotsDoDia, novos, tiposOverride } = params
+
+  for (const n of novos) {
+    if (!isValidHHMM(n.hora)) {
+      return { ok: false, erro: `Formato de horário inválido: "${n.hora}". Utilize HH:MM.` }
+    }
+  }
+
+  const preenchidos = slotsDoDia.filter(
+    (s) => s.hora && isValidHHMM(s.hora) && CICLO_ORDEM.includes(s.tipo),
+  )
+
+  const todos = [
+    ...preenchidos.map((s) => ({ tipo: s.tipo, hora: s.hora, existente: true })),
+    ...novos.map((n) => ({ tipo: n.tipoSugerido, hora: n.hora.trim(), existente: false })),
+  ]
+  todos.sort((a, b) => toMinutos(a.hora) - toMinutos(b.hora))
+
+  for (let i = 0; i < todos.length - 1; i++) {
+    if (toMinutos(todos[i].hora) === toMinutos(todos[i + 1].hora)) {
+      return {
+        ok: false,
+        erro:
+          `Incoerência cronológica: há duas batidas no mesmo horário (${todos[i].hora}). ` +
+          `Ajuste os horários digitados — nada foi gravado.`,
+      }
+    }
+  }
+
+  if (todos.length > CICLO_ORDEM.length) {
+    return {
+      ok: false,
+      erro:
+        `O dia suporta no máximo ${CICLO_ORDEM.length} batidas do ciclo ` +
+        `(Entrada, Saída do Intervalo, Retorno do Intervalo e Saída). ` +
+        `Remova um dos horários digitados — nada foi gravado.`,
+    }
+  }
+
+  const sequencia: SlotReordenado[] = todos.map((d, i) => {
+    const tipoRelabel = CICLO_ORDEM[i]
+    const override = tiposOverride?.[d.hora]
+    const tipoFinal = override || tipoRelabel
+    return {
+      tipo: tipoFinal,
+      hora: d.hora,
+      situacao: d.existente ? (tipoFinal === d.tipo ? 'existente' : 'reposicionada') : 'nova',
+      tipoAnterior: d.existente && tipoFinal !== d.tipo ? d.tipo : undefined,
+    }
+  })
+
+  const erroCoerencia = validarCoerenciaRelabel(sequencia)
+  if (erroCoerencia) return { ok: false, erro: erroCoerencia }
 
   const resumo = sequencia.map((s) => `${LABELS[s.tipo]} ${s.hora}`).join(' · ')
   return { ok: true, sequencia, resumo }

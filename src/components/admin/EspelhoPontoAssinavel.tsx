@@ -3,7 +3,7 @@ import pb from '@/lib/pocketbase/client'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
 import { getTipoMeta } from '@/lib/pontoCalculo'
-import type { SlotReordenado } from '@/lib/reordenarBatidas'
+import { getLabelTipo, type SlotReordenado } from '@/lib/reordenarBatidas'
 import { localToUTCISO, getLocalMonthUTCRange } from '@/lib/dateUtils'
 import { fetchTotems } from '@/services/pontoService'
 import {
@@ -651,6 +651,10 @@ export function EspelhoPontoAssinavel({
       pausaInicioTime: tipo === 'pausa_inicio' ? null : row.pausaInicio?.time || null,
       pausaFimTime: tipo === 'pausa_fim' ? null : row.pausaFim?.time || null,
       saidaTime: tipo === 'saida' ? null : row.saida?.time || null,
+      entradaLogId: row.entrada?.log?.id || null,
+      pausaInicioLogId: row.pausaInicio?.log?.id || null,
+      pausaFimLogId: row.pausaFim?.log?.id || null,
+      saidaLogId: row.saida?.log?.id || null,
     }
     setEditingTarget(target)
     setIsEditModalOpen(true)
@@ -666,11 +670,29 @@ export function EspelhoPontoAssinavel({
     justificativa: string
     existingLogId?: string
     tipoFinal?: PontoTipo
+    /** Reclassificações de batidas existentes (mantém justificativa, Manual (*) e registrado_por). */
+    relabels?: { logId?: string; hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[]
   }) => {
     if (!selectedFuncionarioId) return
     const adminEmail = (user && (user.email || (user as any).username)) || 'admin'
     const utcDateTime = localToUTCISO(params.dateStr, params.newTime)
     const tipoGravado = params.tipoFinal || params.tipo
+
+    // Reclassificação cronológica: batidas já gravadas que mudaram de rótulo
+    // recebem UPDATE preservando justificativa, tipo_entrada Manual, marca
+    // (*) e registrado_por — nada é apagado nem recriado.
+    if (params.relabels?.length) {
+      for (const relabel of params.relabels) {
+        if (!relabel.logId) continue
+        const updated = await pb.collection('ponto_logs').update<PontoLog>(relabel.logId, {
+          tipo: relabel.tipoNovo,
+          tipo_entrada: 'Manual',
+          origem_registro: 'manual',
+          registrado_por: adminEmail,
+        })
+        setLogs((prev) => prev.map((l) => (l.id === updated.id ? updated : l)))
+      }
+    }
 
     if (params.existingLogId) {
       const updated = await pb.collection('ponto_logs').update<PontoLog>(params.existingLogId, {
@@ -705,9 +727,16 @@ export function EspelhoPontoAssinavel({
     }
 
     const meta = getTipoMeta(tipoGravado)
+    const reclassificadas = params.relabels?.filter((r) => r.logId) || []
     setFeedbackMessage({
       type: 'success',
-      text: `Horário de ${meta.label} (${params.newTime}) atualizado com sucesso no dia ${params.dateStr.split('-').reverse().join('/')}. Registrado na auditoria.`,
+      text:
+        `Horário de ${meta.label} (${params.newTime}) atualizado com sucesso no dia ${params.dateStr.split('-').reverse().join('/')}.` +
+        (reclassificadas.length
+          ? ` ${reclassificadas.length} batida(s) existente(s) reclassificada(s) pela ordem cronológica: ${reclassificadas
+              .map((r) => `${r.hora} → ${getLabelTipo(r.tipoNovo)}`)
+              .join(', ')}. Registrado na auditoria.`
+          : ' Registrado na auditoria.'),
     })
 
     fetchMonthLogs()
@@ -722,10 +751,12 @@ export function EspelhoPontoAssinavel({
     tipoFinal?: PontoTipo
     sequenciaFinal?: SlotReordenado[]
     resumoSequencia?: string
+    relabels?: { logId?: string; hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[]
   }): Promise<void> => {
     return new Promise((resolve, reject) => {
       const meta = getTipoMeta(params.tipoFinal || params.tipo)
       const actionName = params.existingLogId ? 'Alteração de Horário' : 'Novo Lançamento na Folha'
+      const reclassificadas = (params.relabels || []).filter((r) => r.logId)
       const details: { label: string; value: string }[] = [
         { label: 'Colaborador', value: selectedFuncionario?.nome || '—' },
         { label: 'Data', value: params.dateStr.split('-').reverse().join('/') },
@@ -734,6 +765,14 @@ export function EspelhoPontoAssinavel({
       ]
       if (params.resumoSequencia) {
         details.push({ label: 'Ordem Cronológica do Dia', value: params.resumoSequencia })
+      }
+      if (reclassificadas.length) {
+        details.push({
+          label: 'Reclassificação (nada é apagado)',
+          value: reclassificadas
+            .map((r) => `${r.hora}: ${getLabelTipo(r.tipoAnterior)} → ${getLabelTipo(r.tipoNovo)}`)
+            .join(' · '),
+        })
       }
       details.push(
         { label: 'Justificativa', value: params.justificativa },
