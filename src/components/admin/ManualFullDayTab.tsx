@@ -1,11 +1,12 @@
-import { useState, useRef } from 'react'
-import type { Funcionario, PontoTipo } from '@/types/ponto'
+import { useState, useEffect } from 'react'
+import type { Funcionario, PontoLog, PontoTipo } from '@/types/ponto'
 import pb from '@/lib/pocketbase/client'
-import { localToUTCISO, getTodayYMD } from '@/lib/dateUtils'
+import { localToUTCISO, getTodayYMD, getLocalDayUTCRange, extractTimeHHMM } from '@/lib/dateUtils'
 import {
-  ordenarCicloCronologicamente,
+  realocarLoteNoDia,
+  getLabelTipo,
   formatarSequenciaCompleta,
-  OrdenacaoInvalidaError,
+  type BatidaSlot,
 } from '@/lib/reordenarBatidas'
 import { ArrowDownUp } from 'lucide-react'
 import {
@@ -59,10 +60,54 @@ export function ManualFullDayTab({
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [confirmStep, setConfirmStep] = useState(false)
-  const [validationCache, setValidationCache] = useState<
-    { tipo: PontoTipo; hora: string }[] | null
-  >(null)
+  const [validationCache, setValidationCache] = useState<{
+    itemsToCreate: { tipo: PontoTipo; hora: string }[]
+    relabels: { logId?: string; hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[]
+  } | null>(null)
   const [reordenouAviso, setReordenouAviso] = useState<string | null>(null)
+  // Batidas já gravadas do dia selecionado (totem ou manual) — entram na
+  // realocação cronológica e podem ser reclassificadas (update) ao salvar.
+  const [dayLogs, setDayLogs] = useState<PontoLog[]>([])
+
+  useEffect(() => {
+    let cancelado = false
+    const carregar = async () => {
+      if (!form.funcionarioId || !form.data) {
+        setDayLogs([])
+        return
+      }
+      try {
+        const { start, end } = getLocalDayUTCRange(form.data)
+        const res = await pb.collection('ponto_logs').getFullList<PontoLog>({
+          filter: `funcionario_id = "${form.funcionarioId}" && data_hora_servidor >= "${start}" && data_hora_servidor <= "${end}"`,
+          sort: 'data_hora_servidor',
+          requestKey: null,
+        })
+        if (!cancelado) setDayLogs(res)
+      } catch {
+        if (!cancelado) setDayLogs([])
+      }
+    }
+    carregar()
+    return () => {
+      cancelado = true
+    }
+  }, [form.funcionarioId, form.data])
+
+  const existingByTipo = {
+    entrada: dayLogs.find((l) => l.tipo === 'entrada'),
+    pausa_inicio: dayLogs.find((l) => l.tipo === 'pausa_inicio'),
+    pausa_fim: dayLogs.find((l) => l.tipo === 'pausa_fim'),
+    saida: dayLogs.find((l) => l.tipo === 'saida'),
+  }
+
+  // Estado real do dia (existentes com logId, para relabel via update).
+  const buildSlotsDoDia = (): BatidaSlot[] =>
+    (['entrada', 'pausa_inicio', 'pausa_fim', 'saida'] as PontoTipo[]).map((t) => ({
+      tipo: t,
+      hora: existingByTipo[t] ? extractTimeHHMM(existingByTipo[t]!.data_hora_servidor) : '',
+      logId: existingByTipo[t]?.id,
+    }))
   // Quick preset helper
   const applyPreset = (preset: 'padrao8h' | 'manha' | 'limpar') => {
     setErrorMessage(null)
@@ -98,6 +143,7 @@ export function ManualFullDayTab({
     valid: boolean
     error?: string
     itemsToCreate?: { tipo: PontoTipo; hora: string }[]
+    relabels?: { logId?: string; hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[]
     reordenou?: boolean
     resumoFinal?: string
   } => {
@@ -144,30 +190,50 @@ export function ManualFullDayTab({
     }
 
     // ===== ORDEM CRONOLÓGICA REAL (ajuste aprovado) =====
-    // O sistema ordena as batidas pelos horários digitados (não pela ordem
-    // preenchida) e grava cada uma com o tipo da posição correta do ciclo.
-    // Bloqueia apenas quando a sequência não fecha no sentido lógico.
-    try {
-      const ciclo = ordenarCicloCronologicamente(
-        rawItems.map((r) => ({ tipo: r.tipo, hora: r.hora })),
-      )
-      // Reordenação: o tipo gravado em cada hora difere do campo onde foi digitado
-      // (ou um tipo novo apareceu porque o campo estava em branco).
-      const reordenou = ciclo.some((s) => {
-        const typed = rawItems.find((r) => r.tipo === s.tipo)
-        return !typed || typed.hora !== s.hora
-      })
-      return {
-        valid: true,
-        itemsToCreate: ciclo,
-        reordenou,
-        resumoFinal: formatarSequenciaCompleta(ciclo),
+    // O lote digitado + as batidas já gravadas do dia são ordenados juntos e
+    // cada posição cronológica recebe o rótulo do ciclo. Batidas existentes
+    // que mudam de rótulo (ex.: totem gravou "Entrada 11:32" e a entrada
+    // verdadeira é 08:00) são reclassificadas via update ao salvar.
+    const resultado = realocarLoteNoDia({
+      slotsDoDia: buildSlotsDoDia(),
+      novos: rawItems.map((r) => ({ tipoSugerido: r.tipo, hora: r.hora })),
+    })
+    if (!resultado.ok || !resultado.sequencia) {
+      return { valid: false, error: resultado.erro }
+    }
+
+    const itemsToCreate: { tipo: PontoTipo; hora: string }[] = []
+    const relabels: {
+      logId?: string
+      hora: string
+      tipoAnterior?: PontoTipo
+      tipoNovo: PontoTipo
+    }[] = []
+    for (const s of resultado.sequencia) {
+      if (s.situacao === 'nova') {
+        itemsToCreate.push({ tipo: s.tipo, hora: s.hora })
+      } else if (s.situacao === 'reposicionada' && s.logId) {
+        relabels.push({
+          logId: s.logId,
+          hora: s.hora,
+          tipoAnterior: s.tipoAnterior,
+          tipoNovo: s.tipo,
+        })
       }
-    } catch (err) {
-      if (err instanceof OrdenacaoInvalidaError) {
-        return { valid: false, error: err.message }
-      }
-      throw err
+    }
+    // Reordenação: o tipo gravado em cada hora difere do campo onde foi digitado
+    // (ou um tipo novo apareceu porque o campo estava em branco).
+    const reordenou = resultado.sequencia.some((s) =>
+      s.situacao === 'nova'
+        ? rawItems.find((r) => r.hora === s.hora)?.tipo !== s.tipo
+        : s.situacao === 'reposicionada',
+    )
+    return {
+      valid: true,
+      itemsToCreate,
+      relabels,
+      reordenou,
+      resumoFinal: formatarSequenciaCompleta(resultado.sequencia),
     }
   }
 
@@ -200,15 +266,27 @@ export function ManualFullDayTab({
       return
     }
 
-    // Sequência efetiva que será gravada (já na ordem cronológica).
-    const sequenciaFinal = validation.itemsToCreate || []
+    // Sequência efetiva que será gravada (já na ordem cronológica), com as
+    // reclassificações de batidas existentes do dia.
+    const sequenciaFinal = {
+      itemsToCreate: validation.itemsToCreate,
+      relabels: validation.relabels || [],
+    }
 
     // Step 1: Open double confirmation dialog if not confirmed yet
     if (!confirmStep) {
       setValidationCache(sequenciaFinal)
       setReordenouAviso(
         validation.reordenou
-          ? `Ajuste automático aplicado — os horários serão gravados na ordem cronológica: ${validation.resumoFinal}.`
+          ? `Ajuste automático aplicado — os horários serão gravados na ordem cronológica: ${validation.resumoFinal}.` +
+              (validation.relabels?.length
+                ? ` Batidas existentes reclassificadas (nada é apagado): ${validation.relabels
+                    .map(
+                      (r) =>
+                        `${r.hora}: ${getLabelTipo(r.tipoAnterior!)} → ${getLabelTipo(r.tipoNovo)}`,
+                    )
+                    .join(' · ')}.`
+                : '')
           : null,
       )
       setConfirmStep(true)
@@ -217,9 +295,22 @@ export function ManualFullDayTab({
 
     setSubmitting(true)
     const adminEmail = currentUserEmail || 'admin'
-    const itemsToSave = validationCache || validation.itemsToCreate
+    const itemsToSave = validationCache?.itemsToCreate || validation.itemsToCreate
+    const relabelsToApply = validationCache?.relabels || []
 
     try {
+      // Reclassifica as batidas existentes que mudaram de posição no ciclo
+      // (update mantendo justificativa e auditoria — nada é apagado).
+      for (const relabel of relabelsToApply) {
+        if (!relabel.logId) continue
+        await pb.collection('ponto_logs').update<PontoLog>(relabel.logId, {
+          tipo: relabel.tipoNovo,
+          tipo_entrada: 'Manual',
+          origem_registro: 'manual',
+          registrado_por: adminEmail,
+        })
+      }
+
       // Create records sequentially to guarantee order and correct timestamps
       const createdRecords: string[] = []
 
@@ -245,7 +336,16 @@ export function ManualFullDayTab({
       }
 
       setSuccessMessage(
-        `Sucesso! ${itemsToSave.length} batida(s) lançada(s) com sucesso para o dia ${form.data.split('-').reverse().join('/')}. Registrado na auditoria.`,
+        `Sucesso! ${itemsToSave.length} batida(s) lançada(s) com sucesso para o dia ${form.data.split('-').reverse().join('/')}.` +
+          (relabelsToApply.length
+            ? ` ${relabelsToApply.length} batida(s) existente(s) reclassificada(s): ${relabelsToApply
+                .map(
+                  (r) =>
+                    `${r.hora}: ${getLabelTipo(r.tipoAnterior!)} → ${getLabelTipo(r.tipoNovo)}`,
+                )
+                .join(' · ')}.`
+            : '') +
+          ' Registrado na auditoria.',
       )
       // Reset justification & confirmation
       setConfirmStep(false)

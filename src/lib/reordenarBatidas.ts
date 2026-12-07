@@ -166,6 +166,7 @@ export function posicionarBatidaNoDia(params: {
   const sequencia: SlotReordenado[] = preenchidos.map((s) => ({
     tipo: s.tipo,
     hora: s.hora,
+    logId: s.logId,
     situacao: 'existente' as const,
   }))
   sequencia.push({
@@ -331,12 +332,16 @@ export function realocarBatidaNoDia(params: {
   // Relabel: cada posição cronológica recebe o tipo daquela posição do ciclo.
   // (Com até 4 batidas do ciclo, a ordem temporal define o rótulo — inclusive
   // o das batidas que já existiam, corrigindo rótulos errados do totem.)
-  const sequencia: SlotReordenado[] = todos.map((d, i) => ({
-    tipo: CICLO_ORDEM[i],
-    hora: d.hora,
-    situacao: d.existente ? (CICLO_ORDEM[i] === d.tipo ? 'existente' : 'reposicionada') : 'nova',
-    tipoAnterior: d.existente && CICLO_ORDEM[i] !== d.tipo ? d.tipo : undefined,
-  }))
+  const sequencia: SlotReordenado[] = todos.map((d, i) => {
+    const slotOrigem = d.existente ? preenchidos.find((s) => s.hora === d.hora) : undefined
+    return {
+      tipo: CICLO_ORDEM[i],
+      hora: d.hora,
+      logId: slotOrigem?.logId,
+      situacao: d.existente ? (CICLO_ORDEM[i] === d.tipo ? 'existente' : 'reposicionada') : 'nova',
+      tipoAnterior: d.existente && CICLO_ORDEM[i] !== d.tipo ? d.tipo : undefined,
+    }
+  })
 
   // Coerência de rótulos resultantes (ex.: Retorno do Intervalo sem Saída do
   // Intervalo não faz sentido no mundo real) — o admin pode corrigir na prévia.
@@ -426,9 +431,11 @@ export function realocarLoteNoDia(params: {
     const tipoRelabel = CICLO_ORDEM[i]
     const override = tiposOverride?.[d.hora]
     const tipoFinal = override || tipoRelabel
+    const slotOrigem = d.existente ? preenchidos.find((s) => s.hora === d.hora) : undefined
     return {
       tipo: tipoFinal,
       hora: d.hora,
+      logId: slotOrigem?.logId,
       situacao: d.existente ? (tipoFinal === d.tipo ? 'existente' : 'reposicionada') : 'nova',
       tipoAnterior: d.existente && tipoFinal !== d.tipo ? d.tipo : undefined,
     }

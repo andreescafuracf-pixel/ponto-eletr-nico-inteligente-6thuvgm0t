@@ -3,7 +3,13 @@ import type { Funcionario, PontoLog, PontoTipo } from '@/types/ponto'
 import pb from '@/lib/pocketbase/client'
 import { extractTimeHHMM, getTipoMeta, calculateDailyWorkHours } from '@/lib/pontoCalculo'
 import { localToUTCISO, getLocalDayUTCRange, getTodayYMD } from '@/lib/dateUtils'
-import { posicionarBatidaNoDia, type BatidaSlot } from '@/lib/reordenarBatidas'
+import {
+  realocarBatidaNoDia,
+  realocarLoteNoDia,
+  getLabelTipo,
+  type BatidaSlot,
+  type SlotReordenado,
+} from '@/lib/reordenarBatidas'
 import { ArrowDownUp } from 'lucide-react'
 import {
   UserCheck,
@@ -130,25 +136,33 @@ export function ManualFillMissingTab({
     return (h || 0) * 60 + (m || 0)
   }
 
-  // Validation helper across existing + newly typed times.
-  // Ordem cronológica real: descobre em que posição do ciclo o horário cabe
-  // (tipo final pode diferir do campo digitado). Erro apenas quando não cabe
-  // em posição nenhuma — nada é gravado nesse caso.
-  const validateChronology = (
-    targetTipo: PontoTipo,
-    newTimeStr: string,
-  ): { valid: boolean; error?: string; tipoFinal?: PontoTipo } => {
-    const slotsDoDia: BatidaSlot[] = (
-      ['entrada', 'pausa_inicio', 'pausa_fim', 'saida'] as PontoTipo[]
-    ).map((t) => ({
+  // Estado do dia para a cronologia: batidas existentes (com logId, para o
+  // relabel via update) + horários digitados nos slots em branco.
+  const buildSlotsDoDia = (): BatidaSlot[] =>
+    (['entrada', 'pausa_inicio', 'pausa_fim', 'saida'] as PontoTipo[]).map((t) => ({
       tipo: t,
       hora: existingByTipo[t]
         ? extractTimeHHMM(existingByTipo[t]!.data_hora_servidor)
         : slots[t].time.trim(),
+      logId: existingByTipo[t]?.id,
     }))
 
-    const resultado = posicionarBatidaNoDia({
-      slotsDoDia,
+  // Validation helper across existing + newly typed times.
+  // Ordem cronológica real COM RELABEL: o horário entra na posição correta e
+  // as batidas existentes que mudam de posição são reclassificadas (update).
+  // Erro apenas quando não cabe em posição nenhuma — nada é gravado nesse caso.
+  const validateChronology = (
+    targetTipo: PontoTipo,
+    newTimeStr: string,
+  ): {
+    valid: boolean
+    error?: string
+    tipoFinal?: PontoTipo
+    relabels?: { logId?: string; hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[]
+    resumo?: string
+  } => {
+    const resultado = realocarBatidaNoDia({
+      slotsDoDia: buildSlotsDoDia(),
       tipoSugerido: targetTipo,
       horaNova: newTimeStr,
       // Se o slot alvo já tem log existente, este lançamento é uma correção
@@ -158,9 +172,41 @@ export function ManualFillMissingTab({
     if (!resultado.ok) {
       return { valid: false, error: resultado.erro }
     }
-    const nova = resultado.sequencia!.find((s) => s.situacao !== 'existente')
-    return { valid: true, tipoFinal: nova?.tipo }
+    const nova = resultado.sequencia!.find((s) => s.situacao === 'nova')
+    const relabels = resultado
+      .sequencia!.filter((s) => s.situacao === 'reposicionada' && s.logId)
+      .map((s) => ({
+        logId: s.logId,
+        hora: s.hora,
+        tipoAnterior: s.tipoAnterior,
+        tipoNovo: s.tipo,
+      }))
+    return { valid: true, tipoFinal: nova?.tipo, relabels, resumo: resultado.resumo }
   }
+
+  // Grava as reclassificações (update mantendo justificativa, marca Manual e
+  // auditoria) — chamado antes de criar as batidas novas.
+  const aplicarRelabels = async (
+    relabels: { logId?: string; hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[],
+    adminEmail: string,
+  ) => {
+    for (const relabel of relabels) {
+      if (!relabel.logId) continue
+      await pb.collection('ponto_logs').update<PontoLog>(relabel.logId, {
+        tipo: relabel.tipoNovo,
+        tipo_entrada: 'Manual',
+        origem_registro: 'manual',
+        registrado_por: adminEmail,
+      })
+    }
+  }
+
+  const formatarReclassificacoes = (
+    relabels: { hora: string; tipoAnterior?: PontoTipo; tipoNovo: PontoTipo }[],
+  ): string =>
+    relabels
+      .map((r) => `${r.hora}: ${getLabelTipo(r.tipoAnterior!)} → ${getLabelTipo(r.tipoNovo)}`)
+      .join(' · ')
 
   // Handle saving a single missing slot WITH DOUBLE CONFIRMATION FOR ADMIN
   const handleSaveSingleSlot = async (tipo: PontoTipo) => {
@@ -194,8 +240,9 @@ export function ManualFillMissingTab({
       return
     }
 
-    // Validate chronology (ordem cronológica real — o tipo final pode diferir
-    // do campo onde o admin digitou o horário)
+    // Validate chronology (ordem cronológica real COM relabel — o tipo final
+    // pode diferir do campo onde o admin digitou o horário, e batidas
+    // existentes podem ser reclassificadas)
     const check = validateChronology(tipo, timeVal)
     if (!check.valid) {
       setSlots((prev) => ({
@@ -205,11 +252,16 @@ export function ManualFillMissingTab({
       return
     }
     const tipoGravado = check.tipoFinal || tipo
+    const relabels = check.relabels || []
 
     // Step 2 double confirmation for single slot
     const meta = getTipoMeta(tipoGravado)
     const confirmed = window.confirm(
-      `Confirmar gravação do horário de ${meta.label} (${timeVal}) no dia ${selectedDate.split('-').reverse().join('/')}? Esta ação ficará registrada na auditoria.`,
+      `Confirmar gravação do horário de ${meta.label} (${timeVal}) no dia ${selectedDate.split('-').reverse().join('/')}?` +
+        (relabels.length
+          ? `\n\nReclassificação pela ordem cronológica (nada é apagado): ${formatarReclassificacoes(relabels)}`
+          : '') +
+        `\n\nEsta ação ficará registrada na auditoria.`,
     )
     if (!confirmed) {
       return
@@ -221,6 +273,8 @@ export function ManualFillMissingTab({
     const localId = `manual-missing-${selectedFuncionarioId}-${selectedDate}-${tipoGravado}-${Date.now()}`
 
     try {
+      await aplicarRelabels(relabels, adminEmail)
+
       await pb.collection('ponto_logs').create({
         funcionario_id: selectedFuncionarioId,
         data_hora_servidor: utcDateTime,
@@ -294,40 +348,42 @@ export function ManualFillMissingTab({
       return
     }
 
-    // Monta o estado completo do dia: batidas existentes + horários digitados.
-    const slotsDoDiaLote: BatidaSlot[] = (
-      ['entrada', 'pausa_inicio', 'pausa_fim', 'saida'] as PontoTipo[]
-    ).map((t) => ({
-      tipo: t,
-      hora: existingByTipo[t]
-        ? extractTimeHHMM(existingByTipo[t]!.data_hora_servidor)
-        : slots[t].time.trim(),
-    }))
-
-    // Posiciona cada horário digitado, um por um (a cada posição atribuída,
-    // o slot passa a fazer parte do estado do dia).
+    // Posiciona o LOTE inteiro numa passada única (realocarLoteNoDia): batidas
+    // existentes + todos os horários digitados, reclassificando as existentes
+    // que mudam de posição (ex.: 11:32 Entrada → Saída do Intervalo).
     let toSave: { tipo: PontoTipo; hora: string; justificativa: string }[] = []
+    let relabelsLote: {
+      logId?: string
+      hora: string
+      tipoAnterior?: PontoTipo
+      tipoNovo: PontoTipo
+    }[] = []
     let reordenouLote = false
     try {
-      const estadoAtual = [...slotsDoDiaLote]
-      const ordenados = [...digitados].sort((a, b) => toMinutes(a.hora) - toMinutes(b.hora))
-      for (const d of ordenados) {
-        const resultado = posicionarBatidaNoDia({
-          slotsDoDia: estadoAtual,
-          tipoSugerido: d.tipo,
-          horaNova: d.hora,
-        })
-        if (!resultado.ok) {
-          throw new Error(resultado.erro || 'Erro de cronologia.')
-        }
-        const nova = resultado.sequencia!.find((s) => s.situacao !== 'existente')!
-        if (nova.tipo !== d.tipo) reordenouLote = true
-        toSave.push({ tipo: nova.tipo, hora: d.hora, justificativa: d.justificativa })
-        // Atualiza o estado com o slot recém-posicionado
-        const idx = estadoAtual.findIndex((s) => s.tipo === nova.tipo)
-        if (idx >= 0) estadoAtual[idx] = { tipo: nova.tipo, hora: d.hora }
+      const resultado = realocarLoteNoDia({
+        slotsDoDia: buildSlotsDoDia(),
+        novos: digitados.map((d) => ({ tipoSugerido: d.tipo, hora: d.hora })),
+      })
+      if (!resultado.ok) {
+        throw new Error(resultado.erro || 'Erro de cronologia.')
       }
-      toSave = toSave.sort((a, b) => toMinutes(a.hora) - toMinutes(b.hora))
+      for (const s of resultado.sequencia!) {
+        if (s.situacao === 'nova') {
+          toSave.push({
+            tipo: s.tipo,
+            hora: s.hora,
+            justificativa: digitados.find((d) => d.hora === s.hora)?.justificativa || '',
+          })
+          if (s.tipo !== digitados.find((d) => d.hora === s.hora)?.tipo) reordenouLote = true
+        } else if (s.situacao === 'reposicionada' && s.logId) {
+          relabelsLote.push({
+            logId: s.logId,
+            hora: s.hora,
+            tipoAnterior: s.tipoAnterior,
+            tipoNovo: s.tipo,
+          })
+        }
+      }
     } catch (err: any) {
       setGeneralError(err.message || 'Erro de cronologia — nada foi gravado.')
       return
@@ -348,6 +404,9 @@ export function ManualFillMissingTab({
         (reordenouLote
           ? '\n\nOs horários foram reordenados automaticamente para a posição correta do ciclo.'
           : '') +
+        (relabelsLote.length
+          ? `\n\nReclassificação de batidas existentes (nada é apagado): ${formatarReclassificacoes(relabelsLote)}`
+          : '') +
         `\n\nEsta ação ficará registrada na auditoria.`,
     )
     if (!confirmed) {
@@ -358,6 +417,7 @@ export function ManualFillMissingTab({
     const adminEmail = currentUserEmail || 'admin'
 
     try {
+      await aplicarRelabels(relabelsLote, adminEmail)
       for (const item of toSave) {
         const utcDateTime = localToUTCISO(selectedDate, item.hora)
         const localId = `manual-missing-batch-${selectedFuncionarioId}-${selectedDate}-${item.tipo}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`

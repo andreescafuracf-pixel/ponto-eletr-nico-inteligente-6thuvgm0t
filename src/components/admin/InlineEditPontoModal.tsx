@@ -102,6 +102,30 @@ function timeToMinutes(hhmm: string): number {
   return (h || 0) * 60 + (m || 0)
 }
 
+/**
+ * Aplica os overrides de rótulo decididos na prévia editável, recalculando
+ * situacao/tipoAnterior: uma batida já gravada (logId) cujo rótulo final
+ * difere do registrado vira 'reposicionada' (relabel via update na dupla
+ * confirmação); se o admin devolve o rótulo original, volta a 'existente'.
+ */
+function aplicarOverrides(
+  sequencia: SlotReordenado[],
+  tiposOverride: Record<string, PontoTipo>,
+): SlotReordenado[] {
+  return sequencia.map((s) => {
+    const override = tiposOverride[s.hora]
+    if (!override) return s
+    if (s.situacao === 'nova' || !s.logId) {
+      return { ...s, tipo: override }
+    }
+    const tipoOriginal = s.tipoAnterior ?? s.tipo
+    if (override === tipoOriginal) {
+      return { ...s, tipo: override, tipoAnterior: undefined, situacao: 'existente' as const }
+    }
+    return { ...s, tipo: override, tipoAnterior: tipoOriginal, situacao: 'reposicionada' as const }
+  })
+}
+
 export function InlineEditPontoModal({
   open,
   target,
@@ -181,7 +205,7 @@ export function InlineEditPontoModal({
       editandoSlotExistente: editandoExistente,
     })
     if (!r.ok) return { ok: false, erro: r.erro }
-    const seq = r.sequencia!.map((s) => ({ ...s, tipo: tiposOverride[s.hora] || s.tipo }))
+    const seq = aplicarOverrides(r.sequencia!, tiposOverride)
     const nova = seq.find((s) => s.situacao === 'nova')
     const reposicionadas = seq.filter((s) => s.situacao === 'reposicionada')
     return {
@@ -199,6 +223,12 @@ export function InlineEditPontoModal({
   const formattedDate = target.dateStr.split('-').reverse().join('/')
   const meta = getTipoMeta(target.tipo)
   const hasExisting = !!target.existingLog
+
+  // Batidas já gravadas que serão reclassificadas ao salvar (prévia + relabels).
+  const relabelPendentes =
+    previsualizacao && previsualizacao.ok && previsualizacao.sequencia
+      ? previsualizacao.sequencia.filter((s) => s.situacao === 'reposicionada')
+      : []
 
   // ===== Lançar intervalo de 1h (colaborador não bateu o intervalo) =====
   const handleSaveIntervalo = async () => {
@@ -341,14 +371,11 @@ export function InlineEditPontoModal({
       return
     }
 
-    const sequenciaFinal: SlotReordenado[] = resultado.sequencia.map((s) => ({
-      ...s,
-      tipo: tiposOverride[s.hora] || s.tipo,
-    }))
+    const sequenciaFinal: SlotReordenado[] = aplicarOverrides(resultado.sequencia, tiposOverride)
 
     const tipoFinal = sequenciaFinal.find((s) => s.situacao === 'nova')!.tipo
     const relabels = sequenciaFinal
-      .filter((s) => s.situacao === 'reposicionada')
+      .filter((s) => s.situacao === 'reposicionada' && s.logId)
       .map((s) => ({
         logId: s.logId,
         hora: s.hora,
