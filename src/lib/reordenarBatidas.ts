@@ -44,6 +44,11 @@ export interface ResultadoReordenacao {
 
 const CICLO_ORDEM: PontoTipo[] = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
 
+/** Ordem do ciclo exportada para validação de ajustes manuais de rótulo. */
+export function getCicloOrdem(): PontoTipo[] {
+  return [...CICLO_ORDEM]
+}
+
 const LABELS: Record<PontoTipo, string> = {
   entrada: 'Entrada',
   pausa_inicio: 'Saída do Intervalo',
@@ -242,6 +247,77 @@ export function reordenarDiaCompleto(params: {
       // mantém como está.
     }
   }
+
+  const resumo = sequencia.map((s) => `${LABELS[s.tipo]} ${s.hora}`).join(' · ')
+  return { ok: true, sequencia, resumo }
+}
+
+/**
+ * Realocação com RELABEL COMPLETO do dia (v0.0.30): quando a batida nova
+ * cai antes de batidas já existentes, o tipo delas é reatribuído pela ordem
+ * cronológica (shift) em vez de rejeitar o lançamento.
+ *
+ * Caso real do piloto: dia com totem rotulado errado — "Entrada 11:32" e
+ * "Saída do Intervalo 16:57" — e o admin quer lançar a Entrada 08:00
+ * verdadeira. Com o relabel: 08:00 Entrada · 11:32 Saída do Intervalo ·
+ * 16:57 Retorno do Intervalo. Nada é apagado: os registros existentes são
+ * ATUALIZADOS (update) mantendo origem/auditoria.
+ *
+ * Regras:
+ *  - Horários continuam estritamente crescentes (sentido lógico do ciclo);
+ *    sequência impossível continua bloqueada com erro claro e nada gravado.
+ *  - 'existentes' nunca mudam de horário — só de tipo (rótulo). A decisão
+ *    final é do admin: o painel de prévia permite ajustar o tipo de
+ *    qualquer batida antes de confirmar (ver tiposSugeridosOverride).
+ */
+export function realocarBatidaNoDia(params: {
+  slotsDoDia: BatidaSlot[]
+  tipoSugerido: PontoTipo
+  horaNova: string
+  editandoSlotExistente?: boolean
+}): ResultadoReordenacao {
+  const { slotsDoDia, tipoSugerido, horaNova, editandoSlotExistente } = params
+
+  if (!isValidHHMM(horaNova)) {
+    return { ok: false, erro: 'Formato de horário inválido. Utilize HH:MM.' }
+  }
+
+  const preenchidos = slotsDoDia.filter(
+    (s) =>
+      s.hora &&
+      isValidHHMM(s.hora) &&
+      CICLO_ORDEM.includes(s.tipo) &&
+      !(editandoSlotExistente && s.tipo === tipoSugerido),
+  )
+
+  // Sequência cronológica: novas + existentes, ordenada pela hora real
+  // (empate é impossível de gravar — dois registros no mesmo minuto).
+  const todos = [
+    ...preenchidos.map((s) => ({ tipo: s.tipo, hora: s.hora, existente: true })),
+    { tipo: tipoSugerido, hora: horaNova, existente: false },
+  ]
+  todos.sort((a, b) => toMinutos(a.hora) - toMinutos(b.hora))
+
+  for (let i = 0; i < todos.length - 1; i++) {
+    if (toMinutos(todos[i].hora) >= toMinutos(todos[i + 1].hora)) {
+      return {
+        ok: false,
+        erro:
+          `Incoerência cronológica: já existe uma batida registrada às ${todos[i + 1].hora} ` +
+          `(não é possível lançar duas batidas no mesmo horário). Ajuste o horário digitado ` +
+          `ou edite a batida existente — nada foi gravado.`,
+      }
+    }
+  }
+
+  // Relabel: cada posição cronológica recebe o tipo daquela posição do ciclo.
+  // (Com até 4 batidas do ciclo, a ordem temporal define o rótulo — inclusive
+  // o das batidas que já existiam, corrigindo rótulos errados do totem.)
+  const sequencia: SlotReordenado[] = todos.map((d, i) => ({
+    tipo: CICLO_ORDEM[i],
+    hora: d.hora,
+    situacao: d.existente ? (CICLO_ORDEM[i] === d.tipo ? 'existente' : 'reposicionada') : 'nova',
+  }))
 
   const resumo = sequencia.map((s) => `${LABELS[s.tipo]} ${s.hora}`).join(' · ')
   return { ok: true, sequencia, resumo }
