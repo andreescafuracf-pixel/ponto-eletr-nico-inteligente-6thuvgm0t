@@ -17,6 +17,9 @@
 
 import type { PontoTipo } from '@/types/ponto'
 
+/** Re-export necessário para os consumidores (InlineEditPontoModal etc.). */
+export type { PontoTipo }
+
 export interface BatidaSlot {
   tipo: PontoTipo
   /** HH:MM (vazio/em branco = slot sem batida) */
@@ -46,7 +49,7 @@ export interface ResultadoReordenacao {
   resumo?: string
 }
 
-const CICLO_ORDEM: PontoTipo[] = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
+export const CICLO_ORDEM: PontoTipo[] = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
 
 /** Ordem do ciclo exportada para validação de ajustes manuais de rótulo. */
 export function getCicloOrdem(): PontoTipo[] {
