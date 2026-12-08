@@ -18,113 +18,118 @@
 // $apis.requestInfo NÃO existe e lança TypeError (que um try/catch silencia
 // transformando o resultado em valor vazio).
 //
-
-// ---------- Helpers de fuso (America/Sao_Paulo = UTC-3 sem horário de verão) ----------
-
-const TZ_OFFSET_MS = -3 * 60 * 60 * 1000
-
-function brasiliaParts(utcISO) {
-  const d = new Date(utcISO)
-  const shifted = new Date(d.getTime() + TZ_OFFSET_MS)
-  const y = shifted.getUTCFullYear()
-  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0')
-  const day = String(shifted.getUTCDate()).padStart(2, '0')
-  const hh = String(shifted.getUTCHours()).padStart(2, '0')
-  const mm = String(shifted.getUTCMinutes()).padStart(2, '0')
-  return {
-    date: `${y}-${m}-${day}`,
-    time: `${hh}:${mm}`,
-    minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
-  }
-}
-
-function brasiliaDayRangeUTC(dateYMD) {
-  const parts = String(dateYMD).split('-').map(Number)
-  const y = parts[0]
-  const m = parts[1]
-  const d = parts[2]
-  const startUTC = new Date(Date.UTC(y, m - 1, d, 3, 0, 0)) // 00:00 BRT = 03:00 UTC
-  const endUTC = new Date(Date.UTC(y, m - 1, d + 1, 3, 0, 0))
-  const fmt = (dt) => dt.toISOString().replace('T', ' ').slice(0, 19)
-  return { start: fmt(startUTC), end: fmt(endUTC) }
-}
-
-// Ordem canônica do ciclo do dia: entrada → pausa_inicio → pausa_fim → saida
-const CICLO = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
-
-// Posiciona uma batida pelo relógio dentro do ciclo já registrado do dia.
-// Regra: escolhe a PRIMEIRA posição do ciclo cujo horário ainda não foi usado;
-// se nenhuma couber (dia com ciclo completo ou horário fora de ordem cronológica),
-// cai para 'entrada' (o ciclo recomeça).
-function inferirTipoPorRelogio(existing, newMinutes) {
-  const batidas = []
-  for (let i = 0; i < existing.length; i++) {
-    const t = existing[i].getString('tipo') || 'entrada'
-    if (CICLO.indexOf(t) === -1) continue
-    batidas.push({
-      tipo: t,
-      minutes: brasiliaParts(existing[i].getString('data_hora_servidor')).minutes,
-    })
-  }
-
-  for (let i = 0; i < CICLO.length; i++) {
-    const tipo = CICLO[i]
-    let usado = false
-    for (let j = 0; j < batidas.length; j++) {
-      if (batidas[j].tipo === tipo) {
-        usado = true
-        break
-      }
-    }
-    if (usado) continue
-    // o horário tem de vir depois de todas as batidas de posições anteriores
-    let cabe = true
-    for (let j = 0; j < batidas.length; j++) {
-      if (CICLO.indexOf(batidas[j].tipo) < i && batidas[j].minutes > newMinutes) {
-        cabe = false
-        break
-      }
-    }
-    if (cabe) return tipo
-  }
-  return 'entrada'
-}
-
-// Infere o tipo server-side pelo histórico REAL do dia (fuso de Brasília).
-// Batidas manuais (origem_registro = 'manual') entram no histórico normalmente —
-// o motor cronológico do espelho as posiciona.
-function inferirTipoServidor(app, funcionarioId, utcISO, fallbackCliente) {
-  const parts = brasiliaParts(utcISO)
-  const range = brasiliaDayRangeUTC(parts.date)
-  let existing = []
-  try {
-    existing = app.findRecordsByFilter(
-      'ponto_logs',
-      `funcionario_id = "${funcionarioId}" && data_hora_servidor >= "${range.start}" && data_hora_servidor < "${range.end}"`,
-      'data_hora_servidor',
-      200,
-      0,
-    )
-  } catch (err) {
-    console.log(`[ponto_registrar] aviso: falha ao consultar histórico do dia: ${err}`)
-    return fallbackCliente || 'entrada'
-  }
-
-  if (existing.length === 0) {
-    // primeira batida do dia — ciclo começa na entrada
-    return 'entrada'
-  }
-
-  const tipo = inferirTipoPorRelogio(existing, parts.minutes)
-  console.log(
-    `[ponto_registrar] ${funcionarioId} ${parts.date} ${parts.time} -> ${tipo} (cliente pediu ${fallbackCliente}, ${existing.length} batida(s) prévias)`,
-  )
-  return tipo
-}
+// IMPORTANTE (modelo de execução do JSVM): callbacks rodam em um pool de VM
+// separado — declarações top-level (funções/constantes) NÃO são visíveis dentro
+// dos callbacks. Toda a lógica vive DENTRO do corpo de cada callback; duplicar
+// código inline entre callbacks é aceitável e é o padrão recomendado.
+//
 
 // ---------- POST /backend/v1/ponto/registrar ----------
 
 routerAdd('POST', '/backend/v1/ponto/registrar', (e) => {
+  // --- helpers de fuso (America/Sao_Paulo = UTC-3 sem horário de verão) ---
+  const TZ_OFFSET_MS = -3 * 60 * 60 * 1000
+
+  function brasiliaParts(utcISO) {
+    const d = new Date(utcISO)
+    const shifted = new Date(d.getTime() + TZ_OFFSET_MS)
+    const y = shifted.getUTCFullYear()
+    const m = String(shifted.getUTCMonth() + 1).padStart(2, '0')
+    const day = String(shifted.getUTCDate()).padStart(2, '0')
+    const hh = String(shifted.getUTCHours()).padStart(2, '0')
+    const mm = String(shifted.getUTCMinutes()).padStart(2, '0')
+    return {
+      date: `${y}-${m}-${day}`,
+      time: `${hh}:${mm}`,
+      minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
+    }
+  }
+
+  function brasiliaDayRangeUTC(dateYMD) {
+    const parts = String(dateYMD).split('-').map(Number)
+    const y = parts[0]
+    const m = parts[1]
+    const d = parts[2]
+    const startUTC = new Date(Date.UTC(y, m - 1, d, 3, 0, 0)) // 00:00 BRT = 03:00 UTC
+    const endUTC = new Date(Date.UTC(y, m - 1, d + 1, 3, 0, 0))
+    const fmt = (dt) => dt.toISOString().replace('T', ' ').slice(0, 19)
+    return { start: fmt(startUTC), end: fmt(endUTC) }
+  }
+
+  // Ordem canônica do ciclo do dia: entrada → pausa_inicio → pausa_fim → saida
+  const CICLO = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
+
+  // Posiciona uma batida pelo relógio dentro do ciclo já registrado do dia.
+  // Regra: escolhe a PRIMEIRA posição do ciclo cujo horário ainda não foi usado;
+  // se nenhuma couber (dia com ciclo completo ou horário fora de ordem cronológica),
+  // cai para 'entrada' (o ciclo recomeça).
+  function inferirTipoPorRelogio(existing, newMinutes) {
+    const batidas = []
+    for (let i = 0; i < existing.length; i++) {
+      const t = existing[i].getString('tipo') || 'entrada'
+      if (CICLO.indexOf(t) === -1) continue
+      batidas.push({
+        tipo: t,
+        minutes: brasiliaParts(existing[i].getString('data_hora_servidor')).minutes,
+      })
+    }
+
+    for (let i = 0; i < CICLO.length; i++) {
+      const tipo = CICLO[i]
+      let usado = false
+      for (let j = 0; j < batidas.length; j++) {
+        if (batidas[j].tipo === tipo) {
+          usado = true
+          break
+        }
+      }
+      if (usado) continue
+      // o horário tem de vir depois de todas as batidas de posições anteriores
+      let cabe = true
+      for (let j = 0; j < batidas.length; j++) {
+        if (CICLO.indexOf(batidas[j].tipo) < i && batidas[j].minutes > newMinutes) {
+          cabe = false
+          break
+        }
+      }
+      if (cabe) return tipo
+    }
+    return 'entrada'
+  }
+
+  // Infere o tipo server-side pelo histórico REAL do dia (fuso de Brasília).
+  // Batidas manuais (origem_registro = 'manual') entram no histórico normalmente —
+  // o motor cronológico do espelho as posiciona.
+  function inferirTipoServidor(app, funcionarioId, utcISO, fallbackCliente) {
+    const parts = brasiliaParts(utcISO)
+    const range = brasiliaDayRangeUTC(parts.date)
+    let existing = []
+    try {
+      existing = app.findRecordsByFilter(
+        'ponto_logs',
+        `funcionario_id = "${funcionarioId}" && data_hora_servidor >= "${range.start}" && data_hora_servidor < "${range.end}"`,
+        'data_hora_servidor',
+        200,
+        0,
+      )
+    } catch (err) {
+      console.log(`[ponto_registrar] aviso: falha ao consultar histórico do dia: ${err}`)
+      return fallbackCliente || 'entrada'
+    }
+
+    if (existing.length === 0) {
+      // primeira batida do dia — ciclo começa na entrada
+      return 'entrada'
+    }
+
+    const tipo = inferirTipoPorRelogio(existing, parts.minutes)
+    console.log(
+      `[ponto_registrar] ${funcionarioId} ${parts.date} ${parts.time} -> ${tipo} (cliente pediu ${fallbackCliente}, ${existing.length} batida(s) prévias)`,
+    )
+    return tipo
+  }
+
+  // --- handler ---
   const info = e.requestInfo()
   const body = info.body || {}
 
