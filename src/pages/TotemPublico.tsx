@@ -2,32 +2,22 @@
  * TotemPublico - Modo Quiosque sem login via Link Exclusivo
  * Acessado por /totem/:token ou /totem?k=token
  *
- * Oferece reconhecimento facial e QR Code, prova de vida, chime sonoro e registro de batidas,
- * sem menus de navegação, sem sidebar e sem permissão de navegar para outras telas do sistema.
+ * Opera SOMENTE por leitura de QR Code / crachá: chime sonoro, card do tipo de
+ * batida, anti-duplicata e modo quiosque, sem menus de navegação e sem permissão
+ * de navegar para outras telas do sistema. O reconhecimento facial foi removido.
  */
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import pb from '@/lib/pocketbase/client'
 import type { Funcionario, PontoLog, PontoTipo, TotemDevice } from '@/types/ponto'
-import {
-  initFaceApi,
-  isFaceApiReady,
-  detectFaceAndDescriptor,
-  cosineSimilarity,
-  parseEmbedding,
-} from '@/lib/faceEngine'
 import { initQrScanner, isQrScannerReady } from '@/lib/qrEngine'
 import { initQrious } from '@/lib/qrBadge'
 import { playSuccessChime, playErrorTone } from '@/lib/audioFeedback'
 import { extractDateYMD, extractTimeHHMM, getTodayYMD } from '@/lib/dateUtils'
 import { inferNextTipo, getTipoMeta } from '@/lib/pontoCalculo'
+import { getCurrentCoordinates, registrarPontoDirect } from '@/services/pontoService'
+import { isFuncionarioAtivo } from '@/services/funcionarioUtils'
 import {
-  getCurrentCoordinates,
-  registrarPontoDirect,
-  normalizeFuncionarioEmbedding,
-} from '@/services/pontoService'
-import {
-  Camera,
   QrCode,
   CheckCircle2,
   AlertCircle,
@@ -36,17 +26,71 @@ import {
   WifiOff,
   Sparkles,
   RefreshCw,
-  Eye,
   ScanLine,
   ShieldCheck,
   Building2,
-  Lock,
+  Camera as CameraIcon,
 } from 'lucide-react'
+
+/**
+ * Extrai o identificador do crachá a partir do payload lido pelo leitor.
+ * Aceita: texto puro (código do crachá / matrícula), JSON com qr_code,
+ * matricula ou id, e URLs com ?crachá=... / ?qr=...
+ */
+function extrairIdentificadorCracha(raw: string): string {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+
+  // JSON payload (ex.: {"tipo":"ponto","qr_code":"PI-XXXX"})
+  if (text.startsWith('{')) {
+    try {
+      const obj = JSON.parse(text)
+      const candidates = [obj?.qr_code, obj?.cracha, obj?.badge, obj?.matricula, obj?.id]
+      for (const c of candidates) {
+        if (typeof c === 'string' && c.trim()) return c.trim()
+        if (typeof c === 'number' && !Number.isNaN(c)) return String(c)
+      }
+      return ''
+    } catch {
+      // JSON malformado — cai no tratamento de texto puro abaixo
+    }
+  }
+
+  // URL com parâmetro (ex.: https://app/totem?crachá=PI-XXXX)
+  if (text.includes('=')) {
+    try {
+      const url = new URL(text, 'https://pontointel.local')
+      for (const key of ['qr_code', 'cracha', 'badge', 'matricula', 'k', 'token']) {
+        const v = url.searchParams.get(key)
+        if (v && v.trim()) return v.trim()
+      }
+    } catch {
+      // não é URL válida — usa o texto integral
+    }
+  }
+
+  return text
+}
+
+/** Encontra o funcionário dono de um payload de crachá lido. */
+function encontrarFuncionarioPorCracha(
+  funcionarios: Funcionario[],
+  identificador: string,
+): Funcionario | null {
+  if (!identificador) return null
+  const id = identificador.trim().toLowerCase()
+
+  return (
+    funcionarios.find((f) => f.qr_code && f.qr_code.trim().toLowerCase() === id) ||
+    funcionarios.find((f) => f.matricula && f.matricula.trim().toLowerCase() === id) ||
+    funcionarios.find((f) => f.id.toLowerCase() === id) ||
+    null
+  )
+}
 
 export default function TotemPublico() {
   const { token: routeToken } = useParams<{ token?: string }>()
   const [searchParams] = useSearchParams()
-  const navigate = useNavigate()
   const token = routeToken || searchParams.get('k') || searchParams.get('token') || ''
 
   const [loadingTotem, setLoadingTotem] = useState(true)
@@ -56,8 +100,7 @@ export default function TotemPublico() {
   const [funcionarios, setFuncionarios] = useState<Funcionario[]>([])
   const [recentLogs, setRecentLogs] = useState<PontoLog[]>([])
 
-  // Mode and Camera State
-  const [mode, setMode] = useState<'face' | 'qr'>('face')
+  // Camera State
   const [currentTime, setCurrentTime] = useState(new Date())
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState('')
@@ -72,17 +115,11 @@ export default function TotemPublico() {
   const [timeoutNotice, setTimeoutNotice] = useState(false)
 
   // Feedback State
-  const [instruction, setInstruction] = useState<'position' | 'blink' | 'verifying' | 'qr_align'>(
-    'position',
-  )
-  const [faceCentered, setFaceCentered] = useState(false)
   const [qrDetected, setQrDetected] = useState(false)
   const [successInfo, setSuccessInfo] = useState<{
     nome: string
     matricula: string
     hora: string
-    avatarChar: string
-    tipoEntrada: 'Facial' | 'QR'
     tipoPonto: PontoTipo
     offline?: boolean
   } | null>(null)
@@ -93,8 +130,9 @@ export default function TotemPublico() {
   const scanSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scanCountdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const processingLockRef = useRef(false)
-  const blinkHistoryRef = useRef<number[]>([])
   const isScanningActiveRef = useRef(false)
+  const restartTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cameraFacingRef = useRef<'user' | 'environment'>('user')
 
   // Clock
   useEffect(() => {
@@ -114,9 +152,8 @@ export default function TotemPublico() {
     }
   }, [])
 
-  // Initialize Engines
+  // Initialize QR engine + QRious (badge rendering used elsewhere)
   useEffect(() => {
-    initFaceApi()
     initQrScanner()
     initQrious()
   }, [])
@@ -145,8 +182,7 @@ export default function TotemPublico() {
       if (res.ok && data.valid) {
         setTotemValid(true)
         setTotemData(data.totem)
-        const mappedFuncs = (data.funcionarios || []).map(normalizeFuncionarioEmbedding)
-        setFuncionarios(mappedFuncs)
+        setFuncionarios(data.funcionarios || [])
         setRecentLogs(data.recentLogs || [])
       } else {
         setTotemValid(false)
@@ -174,7 +210,8 @@ export default function TotemPublico() {
         return
       }
 
-      const facing = preferredFacing || cameraFacingMode
+      const facing = preferredFacing || cameraFacingRef.current
+      cameraFacingRef.current = facing
 
       try {
         if (videoRef.current?.srcObject) {
@@ -197,6 +234,20 @@ export default function TotemPublico() {
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
         }
 
+        // Auto-restart se a câmera cair (track encerrado pelo sistema)
+        stream.getVideoTracks().forEach((track) => {
+          track.onended = () => {
+            if (!restartTimeoutRef.current) {
+              restartTimeoutRef.current = setTimeout(() => {
+                restartTimeoutRef.current = null
+                if (totemValid) {
+                  startCamera(cameraFacingRef.current)
+                }
+              }, 1500)
+            }
+          }
+        })
+
         if (videoRef.current && stream) {
           videoRef.current.srcObject = stream
           videoRef.current.onloadedmetadata = () => {
@@ -211,9 +262,16 @@ export default function TotemPublico() {
       } catch (err: any) {
         setCameraError('Erro ao acessar a câmera do terminal. Verifique as permissões.')
         setCameraActive(false)
+        // Tenta religar a câmera automaticamente em alguns segundos
+        if (!restartTimeoutRef.current && totemValid) {
+          restartTimeoutRef.current = setTimeout(() => {
+            restartTimeoutRef.current = null
+            startCamera(cameraFacingRef.current)
+          }, 5000)
+        }
       }
     },
-    [cameraFacingMode],
+    [totemValid],
   )
 
   useEffect(() => {
@@ -228,6 +286,7 @@ export default function TotemPublico() {
       }
       if (scanSessionTimerRef.current) clearTimeout(scanSessionTimerRef.current)
       if (scanCountdownTimerRef.current) clearInterval(scanCountdownTimerRef.current)
+      if (restartTimeoutRef.current) clearTimeout(restartTimeoutRef.current)
     }
   }, [totemValid, startCamera])
 
@@ -244,10 +303,7 @@ export default function TotemPublico() {
     setIsScanningActive(false)
     isScanningActiveRef.current = false
     setSessionSecondsLeft(0)
-    setInstruction('position')
-    setFaceCentered(false)
     setQrDetected(false)
-    blinkHistoryRef.current = []
 
     if (reason === 'timeout') {
       playErrorTone()
@@ -262,15 +318,12 @@ export default function TotemPublico() {
     setTimeoutNotice(false)
     setErrorMessage(null)
     setSuccessInfo(null)
-    setInstruction(mode === 'face' ? 'position' : 'qr_align')
-    setFaceCentered(false)
     setQrDetected(false)
-    blinkHistoryRef.current = []
 
     if (scanSessionTimerRef.current) clearTimeout(scanSessionTimerRef.current)
     if (scanCountdownTimerRef.current) clearInterval(scanCountdownTimerRef.current)
 
-    const TOTAL_SECONDS = 20
+    const TOTAL_SECONDS = 30
     setIsScanningActive(true)
     isScanningActiveRef.current = true
     setSessionSecondsLeft(TOTAL_SECONDS)
@@ -288,11 +341,11 @@ export default function TotemPublico() {
     scanSessionTimerRef.current = setTimeout(() => {
       stopScanSession('timeout')
     }, TOTAL_SECONDS * 1000)
-  }, [cameraActive, mode, startCamera, stopScanSession])
+  }, [cameraActive, startCamera, stopScanSession])
 
   // Process Ponto Success
   const handlePontoSuccess = useCallback(
-    async (func: Funcionario, tipoEntrada: 'Facial' | 'QR') => {
+    async (func: Funcionario) => {
       processingLockRef.current = true
 
       const now = new Date()
@@ -315,7 +368,7 @@ export default function TotemPublico() {
         funcionario_id: func.id,
         funcionario_nome: func.nome,
         matricula: func.matricula,
-        tipo_entrada: tipoEntrada,
+        tipo_entrada: 'QR',
         tipo: inferredOfflineTipo,
         geolocalizacao: geo,
         dispositivo_origem: totemData?.identificador || 'totem-publico',
@@ -353,8 +406,6 @@ export default function TotemPublico() {
         nome: func.nome,
         matricula: func.matricula,
         hora: timeStr,
-        avatarChar: func.nome.charAt(0).toUpperCase(),
-        tipoEntrada,
         tipoPonto: finalTipo,
         offline: result.offline,
       })
@@ -387,118 +438,14 @@ export default function TotemPublico() {
     [stopScanSession],
   )
 
-  // Face Detection Loop
+  // QR Detection Loop — cada frame é protegido: um erro pontual nunca mata o loop
   useEffect(() => {
-    if (mode !== 'face' || !cameraActive || !totemValid) return
+    if (!cameraActive || !totemValid) return
 
-    let isRunning = true
-
-    const runFaceLoop = async () => {
-      if (!isRunning) return
-
-      if (
-        !isScanningActiveRef.current ||
-        processingLockRef.current ||
-        !videoRef.current ||
-        videoRef.current.readyState < 2
-      ) {
-        requestAnimationFrame(runFaceLoop)
-        return
-      }
-
-      if (!isFaceApiReady()) {
-        setTimeout(() => requestAnimationFrame(runFaceLoop), 400)
-        return
-      }
-
-      try {
-        const detection = await detectFaceAndDescriptor(videoRef.current)
-
-        if (detection && detection.box) {
-          const vWidth = videoRef.current.videoWidth || 640
-          const vHeight = videoRef.current.videoHeight || 480
-
-          const centerX = detection.box.x + detection.box.width / 2
-          const centerY = detection.box.y + detection.box.height / 2
-          const isCentered =
-            centerX > vWidth * 0.25 &&
-            centerX < vWidth * 0.75 &&
-            centerY > vHeight * 0.2 &&
-            centerY < vHeight * 0.8 &&
-            detection.box.width > vWidth * 0.15
-
-          setFaceCentered(isCentered)
-
-          if (isCentered) {
-            const avgEar = ((detection.leftEyeEar || 0.3) + (detection.rightEyeEar || 0.3)) / 2
-            blinkHistoryRef.current.push(avgEar)
-            if (blinkHistoryRef.current.length > 25) {
-              blinkHistoryRef.current.shift()
-            }
-
-            const minEar = Math.min(...blinkHistoryRef.current)
-            const maxEar = Math.max(...blinkHistoryRef.current)
-            const hasBlinked = maxEar - minEar > 0.08 && minEar < 0.24
-
-            if (!hasBlinked && blinkHistoryRef.current.length < 12) {
-              setInstruction('blink')
-            } else {
-              setInstruction('verifying')
-
-              // Match with loaded employees
-              let bestMatch: Funcionario | null = null
-              let bestScore = 0
-
-              for (const f of funcionarios) {
-                if (!f.embedding) continue
-                const parsed = parseEmbedding(f.embedding)
-                if (!parsed) continue
-
-                const score = cosineSimilarity(detection.descriptor, parsed)
-                if (score > bestScore) {
-                  bestScore = score
-                  bestMatch = f
-                }
-              }
-
-              // Threshold 0.62 for match
-              if (bestMatch && bestScore >= 0.62) {
-                await handlePontoSuccess(bestMatch, 'Facial')
-              } else {
-                handlePontoFailure('Rosto não reconhecido. Cadastre sua foto no sistema.')
-              }
-            }
-          } else {
-            setInstruction('position')
-          }
-        } else {
-          setFaceCentered(false)
-          setInstruction('position')
-        }
-      } catch (err) {
-        console.warn('Erro loop facial:', err)
-      }
-
-      if (isRunning) {
-        requestAnimationFrame(runFaceLoop)
-      }
-    }
-
-    const animId = requestAnimationFrame(runFaceLoop)
-    return () => {
-      isRunning = false
-      cancelAnimationFrame(animId)
-    }
-  }, [cameraActive, funcionarios, handlePontoFailure, handlePontoSuccess, mode, totemValid])
-
-  // QR Detection Loop
-  useEffect(() => {
-    if (mode !== 'qr' || !cameraActive || !totemValid) return
-
-    let isRunning = true
+    let cancelled = false
 
     const runQrLoop = async () => {
-      if (!isRunning) return
+      if (cancelled) return
 
       if (
         !isScanningActiveRef.current ||
@@ -511,6 +458,7 @@ export default function TotemPublico() {
       }
 
       if (!isQrScannerReady() || !(window as any).QrScanner) {
+        // Leitor ainda carregando — tenta de novo sem abortar
         setTimeout(() => requestAnimationFrame(runQrLoop), 400)
         return
       }
@@ -523,31 +471,42 @@ export default function TotemPublico() {
 
         if (result && result.data) {
           const rawCode = String(result.data).trim()
+          const identificador = extrairIdentificadorCracha(rawCode)
           setQrDetected(true)
 
-          const matched = funcionarios.find((f) => f.qr_code && f.qr_code.trim() === rawCode)
+          const matched = encontrarFuncionarioPorCracha(funcionarios, identificador)
 
-          if (matched) {
-            await handlePontoSuccess(matched, 'QR')
+          if (matched && !isFuncionarioAtivo(matched)) {
+            handlePontoFailure(
+              `Funcionário ${matched.nome} está inativo. Procure o RH para reativar o cadastro.`,
+            )
+          } else if (matched) {
+            await handlePontoSuccess(matched)
+          } else if (!identificador) {
+            handlePontoFailure(
+              'QR Code ilegível ou payload vazio. Aproxime o crachá e tente novamente.',
+            )
           } else {
-            handlePontoFailure('Crachá QR Code não cadastrado no sistema.')
+            handlePontoFailure(
+              'Crachá não reconhecido. Verifique se o QR Code é o do PontoIntel e se o funcionário está ativo (procure o RH).',
+            )
           }
         }
       } catch {
-        // frame without qr, normal
+        // frame sem QR ou decodificação falhou — segue para o próximo frame
       }
 
-      if (isRunning) {
+      if (!cancelled) {
         requestAnimationFrame(runQrLoop)
       }
     }
 
     const animId = requestAnimationFrame(runQrLoop)
     return () => {
-      isRunning = false
+      cancelled = true
       cancelAnimationFrame(animId)
     }
-  }, [cameraActive, funcionarios, handlePontoFailure, handlePontoSuccess, mode, totemValid])
+  }, [cameraActive, funcionarios, handlePontoFailure, handlePontoSuccess, totemValid])
 
   // Screen 1: Loading
   if (loadingTotem) {
@@ -588,7 +547,7 @@ export default function TotemPublico() {
     )
   }
 
-  // Screen 3: Live Totem Kiosk
+  // Screen 3: Live Totem Kiosk — somente leitura de QR Code / crachá
   return (
     <div className="min-h-screen bg-[#0F172A] text-white flex flex-col select-none overflow-hidden font-sans">
       {/* Kiosk Header */}
@@ -607,7 +566,7 @@ export default function TotemPublico() {
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              {totemData?.localizacao || 'Terminal Biométrico Fixo'}
+              {totemData?.localizacao || 'Terminal de Ponto Fixo'}
             </p>
           </div>
         </div>
@@ -650,24 +609,25 @@ export default function TotemPublico() {
               }`}
             />
 
+            {/* Camera Error Banner */}
+            {cameraError && !successInfo && !errorMessage && (
+              <div className="absolute bottom-4 left-4 right-4 bg-amber-950/90 border border-amber-700/60 text-amber-200 text-xs rounded-xl px-4 py-2.5 text-center z-10">
+                {cameraError} — tentando reconectar automaticamente...
+              </div>
+            )}
+
             {/* Inactive Overlay (Wait for user click) */}
             {!isScanningActive && !successInfo && !errorMessage && (
               <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center z-10 animate-fade-in">
                 <div className="w-20 h-20 rounded-3xl bg-teal-600/20 border-2 border-teal-500/40 flex items-center justify-center text-teal-400 mb-5 shadow-lg shadow-teal-900/30">
-                  {mode === 'face' ? (
-                    <ScanLine className="w-10 h-10 animate-pulse" />
-                  ) : (
-                    <QrCode className="w-10 h-10 animate-pulse" />
-                  )}
+                  <QrCode className="w-10 h-10 animate-pulse" />
                 </div>
 
                 <h3 className="text-xl sm:text-2xl font-black text-white tracking-tight">
-                  {mode === 'face' ? 'Reconhecimento Facial' : 'Leitura de Crachá QR'}
+                  Leitura de Crachá QR
                 </h3>
                 <p className="text-xs sm:text-sm text-slate-300 max-w-sm mt-1 mb-6">
-                  {mode === 'face'
-                    ? 'Posicione-se em frente à câmera e clique no botão abaixo para registrar o ponto.'
-                    : 'Aproxime o QR Code do seu crachá e clique no botão para iniciar a leitura.'}
+                  Aproxime o QR Code do seu crachá e clique no botão para iniciar a leitura.
                 </p>
 
                 <button
@@ -689,46 +649,41 @@ export default function TotemPublico() {
             {/* Active Scanning Guides & HUD */}
             {isScanningActive && (
               <div className="absolute inset-0 pointer-events-none z-10 flex flex-col items-center justify-between p-6">
-                {/* Top Countdown */}
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 border border-teal-500/50 text-xs font-bold text-teal-300 backdrop-blur-md">
-                  <div className="w-2 h-2 rounded-full bg-teal-400 animate-ping" />
-                  <span>Leitura ativa: {sessionSecondsLeft}s</span>
+                {/* Top Countdown + Camera Toggle */}
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 border border-teal-500/50 text-xs font-bold text-teal-300 backdrop-blur-md">
+                    <div className="w-2 h-2 rounded-full bg-teal-400 animate-ping" />
+                    <span>Leitura ativa: {sessionSecondsLeft}s</span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const next = cameraFacingMode === 'user' ? 'environment' : 'user'
+                      setCameraFacingMode(next)
+                      cameraFacingRef.current = next
+                      startCamera(next)
+                    }}
+                    aria-label="Alternar câmera frontal ou traseira"
+                    className="pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900/80 border border-slate-700/60 text-xs font-semibold text-slate-200 backdrop-blur-md hover:bg-slate-800"
+                  >
+                    <CameraIcon className="w-3.5 h-3.5" />
+                    <span>Alternar câmera</span>
+                  </button>
                 </div>
 
                 {/* Center Target Box */}
-                {mode === 'face' ? (
-                  <div
-                    className={`w-64 h-80 sm:w-72 sm:h-96 rounded-[3rem] border-4 transition-all duration-300 flex items-center justify-center ${
-                      faceCentered
-                        ? 'border-emerald-400 shadow-[0_0_30px_rgba(52,211,153,0.4)]'
-                        : 'border-teal-400/70 border-dashed animate-pulse'
-                    }`}
-                  >
-                    <div className="w-12 h-12 rounded-full border border-white/20 flex items-center justify-center opacity-40">
-                      <Eye className="w-6 h-6 text-white" />
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    className={`w-64 h-64 sm:w-72 sm:h-72 rounded-3xl border-4 transition-all duration-300 flex items-center justify-center ${
-                      qrDetected
-                        ? 'border-emerald-400 shadow-[0_0_30px_rgba(52,211,153,0.4)]'
-                        : 'border-teal-400/80 border-dashed animate-pulse'
-                    }`}
-                  >
-                    <QrCode className="w-16 h-16 text-teal-300 opacity-40" />
-                  </div>
-                )}
+                <div
+                  className={`w-64 h-64 sm:w-72 sm:h-72 rounded-3xl border-4 transition-all duration-300 flex items-center justify-center ${
+                    qrDetected
+                      ? 'border-emerald-400 shadow-[0_0_30px_rgba(52,211,153,0.4)]'
+                      : 'border-teal-400/80 border-dashed animate-pulse'
+                  }`}
+                >
+                  <QrCode className="w-16 h-16 text-teal-300 opacity-40" />
+                </div>
 
                 {/* Bottom Instruction */}
                 <div className="px-4 py-2 rounded-xl bg-slate-950/80 border border-slate-700/80 text-xs font-semibold text-slate-200 backdrop-blur-md">
-                  {mode === 'face'
-                    ? instruction === 'position'
-                      ? 'Centralize seu rosto na moldura'
-                      : instruction === 'blink'
-                        ? 'Pisque os olhos suavemente (prova de vida)'
-                        : 'Identificando colaborador...'
-                    : 'Aponte o QR Code do seu crachá para a câmera'}
+                  Aponte o QR Code do seu crachá para a câmera
                 </div>
               </div>
             )}
@@ -767,39 +722,6 @@ export default function TotemPublico() {
                 <p className="text-xs text-rose-300 max-w-sm mt-1">{errorMessage}</p>
               </div>
             )}
-          </div>
-
-          {/* Mode Switcher Buttons */}
-          <div className="mt-5 flex items-center gap-3">
-            <button
-              onClick={() => {
-                setMode('face')
-                stopScanSession('manual')
-              }}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                mode === 'face'
-                  ? 'bg-teal-600 text-white shadow-lg shadow-teal-900/40'
-                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <Camera className="w-4 h-4" />
-              <span>Biometria Facial</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setMode('qr')
-                stopScanSession('manual')
-              }}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                mode === 'qr'
-                  ? 'bg-teal-600 text-white shadow-lg shadow-teal-900/40'
-                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <QrCode className="w-4 h-4" />
-              <span>Crachá QR Code</span>
-            </button>
           </div>
         </div>
 

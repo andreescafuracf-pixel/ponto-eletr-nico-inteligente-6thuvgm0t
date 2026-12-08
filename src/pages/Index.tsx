@@ -3,14 +3,6 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { useRealtime } from '@/hooks/use-realtime'
 import { playSuccessChime, playErrorTone } from '@/lib/audioFeedback'
-import {
-  initFaceApi,
-  isFaceApiReady,
-  detectFaceAndDescriptor,
-  cosineSimilarity,
-  isValidEmbedding,
-  parseEmbedding,
-} from '@/lib/faceEngine'
 import { initQrScanner } from '@/lib/qrEngine'
 import { initQrious } from '@/lib/qrBadge'
 import {
@@ -28,7 +20,6 @@ import { inferNextTipo, getTipoMeta } from '@/lib/pontoCalculo'
 import { extractTimeHHMM, extractDateYMD, getTodayYMD } from '@/lib/dateUtils'
 import pb from '@/lib/pocketbase/client'
 import {
-  Camera,
   QrCode,
   UserPlus,
   CheckCircle2,
@@ -48,7 +39,6 @@ import {
   ScanLine,
   StopCircle,
   Timer,
-  ShieldAlert,
   Monitor,
   Settings2,
   Check,
@@ -71,9 +61,6 @@ export default function Index() {
   const [availableTotems, setAvailableTotems] = useState<TotemDevice[]>([])
   const [customTotemName, setCustomTotemName] = useState(currentDeviceName)
   const [customTotemId, setCustomTotemId] = useState(currentDeviceId)
-
-  // Mode: 'face' or 'qr'
-  const [mode, setMode] = useState<'face' | 'qr'>('face')
 
   // Operator-controlled scanning session:
   // When false: kiosk is idle ("Aguardando Operador / Colaborador").
@@ -103,13 +90,8 @@ export default function Index() {
   const [cameraError, setCameraError] = useState('')
   const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user')
 
-  // State machine for liveness & matching
-  const [instruction, setInstruction] = useState<'position' | 'blink' | 'processing'>('position')
-  const [faceCentered, setFaceCentered] = useState(false)
+  // QR detection feedback
   const [qrDetected, setQrDetected] = useState(false)
-
-  // Track dynamic on-demand descriptors extracted from foto_referencia
-  const photoDescriptorsRef = useRef<Map<string, number[]>>(new Map())
 
   // Result overlay
   const [successInfo, setSuccessInfo] = useState<{
@@ -117,7 +99,6 @@ export default function Index() {
     matricula: string
     hora: string
     avatarChar: string
-    tipoEntrada: 'Facial' | 'QR'
     tipoPonto: PontoTipo
     offline?: boolean
   } | null>(null)
@@ -129,7 +110,7 @@ export default function Index() {
 
   // Processing lock
   const processingLockRef = useRef(false)
-  const blinkHistoryRef = useRef<number[]>([])
+  const cameraRestartRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Update clock every second
   useEffect(() => {
@@ -197,9 +178,8 @@ export default function Index() {
     }
   })
 
-  // Initialize face-api, QR scanner and QR generator
+  // Initialize QR scanner and QR generator
   useEffect(() => {
-    initFaceApi()
     initQrScanner()
     initQrious()
   }, [])
@@ -243,6 +223,18 @@ export default function Index() {
             audio: false,
           })
         }
+
+        // Auto-restart se a câmera cair (track encerrado pelo sistema)
+        stream.getVideoTracks().forEach((track) => {
+          track.onended = () => {
+            if (!cameraRestartRef.current) {
+              cameraRestartRef.current = setTimeout(() => {
+                cameraRestartRef.current = null
+                startCamera(facing)
+              }, 1500)
+            }
+          }
+        })
 
         if (videoRef.current && stream) {
           videoRef.current.srcObject = stream
@@ -294,6 +286,7 @@ export default function Index() {
       }
       if (scanSessionTimerRef.current) clearTimeout(scanSessionTimerRef.current)
       if (scanCountdownTimerRef.current) clearInterval(scanCountdownTimerRef.current)
+      if (cameraRestartRef.current) clearTimeout(cameraRestartRef.current)
     }
   }, [startCamera])
 
@@ -311,10 +304,7 @@ export default function Index() {
     setIsScanningActive(false)
     isScanningActiveRef.current = false
     setSessionSecondsLeft(0)
-    setInstruction('position')
-    setFaceCentered(false)
     setQrDetected(false)
-    blinkHistoryRef.current = []
 
     if (reason === 'timeout') {
       playErrorTone()
@@ -333,10 +323,7 @@ export default function Index() {
     setTimeoutNotice(false)
     setErrorMessage(null)
     setSuccessInfo(null)
-    setInstruction('position')
-    setFaceCentered(false)
     setQrDetected(false)
-    blinkHistoryRef.current = []
 
     if (scanSessionTimerRef.current) clearTimeout(scanSessionTimerRef.current)
     if (scanCountdownTimerRef.current) clearInterval(scanCountdownTimerRef.current)
@@ -365,7 +352,7 @@ export default function Index() {
 
   // Handle successful registration flow
   const handlePontoSuccess = useCallback(
-    async (func: Funcionario, tipoEntrada: 'Facial' | 'QR') => {
+    async (func: Funcionario) => {
       processingLockRef.current = true
 
       const now = new Date()
@@ -390,7 +377,7 @@ export default function Index() {
         funcionario_id: func.id,
         funcionario_nome: func.nome,
         matricula: func.matricula,
-        tipo_entrada: tipoEntrada,
+        tipo_entrada: 'QR',
         tipo: inferredOfflineTipo,
         geolocalizacao: geo,
         dispositivo_origem: currentDeviceId,
@@ -403,10 +390,7 @@ export default function Index() {
         stopScanSession('manual')
         setTimeout(() => {
           setErrorMessage(null)
-          setInstruction('position')
-          setFaceCentered(false)
           setQrDetected(false)
-          blinkHistoryRef.current = []
           processingLockRef.current = false
         }, 3200)
         return
@@ -419,10 +403,7 @@ export default function Index() {
         stopScanSession('manual')
         setTimeout(() => {
           setErrorMessage(null)
-          setInstruction('position')
-          setFaceCentered(false)
           setQrDetected(false)
-          blinkHistoryRef.current = []
           processingLockRef.current = false
         }, 3200)
         return
@@ -439,7 +420,6 @@ export default function Index() {
         matricula: func.matricula,
         hora: timeStr,
         avatarChar: func.nome.charAt(0).toUpperCase(),
-        tipoEntrada,
         tipoPonto: finalTipo,
         offline: result.offline,
       })
@@ -450,10 +430,7 @@ export default function Index() {
       // Keep success overlay for 3.5 seconds then return to idle "Iniciar Leitura"
       setTimeout(() => {
         setSuccessInfo(null)
-        setInstruction('position')
-        setFaceCentered(false)
         setQrDetected(false)
-        blinkHistoryRef.current = []
         processingLockRef.current = false
       }, 3500)
     },
@@ -471,222 +448,12 @@ export default function Index() {
 
       setTimeout(() => {
         setErrorMessage(null)
-        setInstruction('position')
-        setFaceCentered(false)
         setQrDetected(false)
-        blinkHistoryRef.current = []
         processingLockRef.current = false
       }, 3200)
     },
     [stopScanSession],
   )
-  // Recognition loop for Face Mode
-  useEffect(() => {
-    if (mode !== 'face' || !cameraActive) return
-
-    let isRunning = true
-
-    const runFaceLoop = async () => {
-      if (!isRunning) return
-
-      // Controlled kiosk: only scan and register when operator/collaborator pressed "Iniciar Leitura"
-      if (
-        !isScanningActiveRef.current ||
-        processingLockRef.current ||
-        !videoRef.current ||
-        videoRef.current.readyState < 2
-      ) {
-        requestAnimationFrame(runFaceLoop)
-        return
-      }
-
-      if (!isFaceApiReady()) {
-        // Face API still warming up, retry in 500ms
-        setTimeout(() => requestAnimationFrame(runFaceLoop), 500)
-        return
-      }
-
-      try {
-        const detection = await detectFaceAndDescriptor(videoRef.current)
-
-        if (detection && detection.box) {
-          const vWidth = videoRef.current.videoWidth || 640
-          const vHeight = videoRef.current.videoHeight || 480
-
-          // Check if face is reasonably centered in frame (within central 70% zone)
-          const centerX = detection.box.x + detection.box.width / 2
-          const centerY = detection.box.y + detection.box.height / 2
-          const isCentered =
-            centerX > vWidth * 0.25 &&
-            centerX < vWidth * 0.75 &&
-            centerY > vHeight * 0.2 &&
-            centerY < vHeight * 0.8 &&
-            detection.box.width > vWidth * 0.15
-
-          setFaceCentered(isCentered)
-
-          if (isCentered) {
-            // Liveness check: Eye blink tracking
-            // EAR below 0.23 indicates closed/squinting eyes, above 0.24 indicates open eyes
-            const avgEar = ((detection.leftEyeEar || 0.3) + (detection.rightEyeEar || 0.3)) / 2
-            blinkHistoryRef.current.push(avgEar)
-            if (blinkHistoryRef.current.length > 25) {
-              blinkHistoryRef.current.shift()
-            }
-
-            // Check if user blinked (natural blink transition)
-            const minEar = Math.min(...blinkHistoryRef.current)
-            const maxEar = Math.max(...blinkHistoryRef.current)
-            const hasBlinked = (maxEar >= 0.24 && minEar <= 0.22) || maxEar - minEar >= 0.05
-
-            if (!hasBlinked) {
-              setInstruction('blink')
-            } else {
-              // Blink verified! Now compare embedding against known employees
-              setInstruction('processing')
-              processingLockRef.current = true
-
-              const currentEmbedding = detection.descriptor
-
-              // 1. Initial check with currently loaded active employees
-              let currentList = funcionarios.map((f) => ({
-                ...f,
-                embedding: parseEmbedding(f.embedding),
-              }))
-
-              let employeesWithBio = currentList.filter(
-                (f) => f.ativo && isValidEmbedding(f.embedding),
-              )
-
-              // 2. Fallback: If no employees with valid embedding in local memory, re-fetch from backend
-              // to pick up newly registered employees or updated descriptors without page reload
-              if (employeesWithBio.length === 0) {
-                try {
-                  const freshList = await fetchFuncionariosAtivos()
-                  currentList = freshList.map((f) => ({
-                    ...f,
-                    embedding: parseEmbedding(f.embedding),
-                  }))
-                  setFuncionarios(currentList)
-                  employeesWithBio = currentList.filter(
-                    (f) => f.ativo && isValidEmbedding(f.embedding),
-                  )
-                } catch (refreshErr) {
-                  console.warn('Erro ao atualizar lista de funcionários no Totem:', refreshErr)
-                }
-              }
-
-              // 3. Optional on-demand descriptor from foto_referencia for employees with photo but empty embedding
-              const employeesWithPhotoOnly = currentList.filter(
-                (f) => f.ativo && !isValidEmbedding(f.embedding) && f.foto_referencia,
-              )
-              if (employeesWithPhotoOnly.length > 0 && typeof window !== 'undefined') {
-                for (const emp of employeesWithPhotoOnly) {
-                  if (photoDescriptorsRef.current.has(emp.id)) {
-                    const cachedDesc = photoDescriptorsRef.current.get(emp.id)!
-                    employeesWithBio.push({
-                      ...emp,
-                      embedding: cachedDesc,
-                    })
-                    continue
-                  }
-
-                  try {
-                    const imgUrl = pb.files.getURL(emp, emp.foto_referencia!)
-                    const offscreenImg = new Image()
-                    offscreenImg.crossOrigin = 'anonymous'
-                    const loadedPromise = new Promise<boolean>((resolve) => {
-                      offscreenImg.onload = () => resolve(true)
-                      offscreenImg.onerror = () => resolve(false)
-                    })
-                    offscreenImg.src = imgUrl
-                    const loaded = await loadedPromise
-                    if (loaded) {
-                      const photoCanvas = document.createElement('canvas')
-                      photoCanvas.width = offscreenImg.naturalWidth || 300
-                      photoCanvas.height = offscreenImg.naturalHeight || 300
-                      const pCtx = photoCanvas.getContext('2d')
-                      if (pCtx) {
-                        pCtx.drawImage(offscreenImg, 0, 0)
-                        const photoDet = await detectFaceAndDescriptor(photoCanvas)
-                        if (photoDet && photoDet.descriptor && photoDet.descriptor.length) {
-                          photoDescriptorsRef.current.set(emp.id, photoDet.descriptor)
-                          employeesWithBio.push({
-                            ...emp,
-                            embedding: photoDet.descriptor,
-                          })
-                        }
-                      }
-                    }
-                  } catch (photoDescErr) {
-                    console.warn(
-                      'Não foi possível gerar descriptor sob demanda para',
-                      emp.nome,
-                      photoDescErr,
-                    )
-                  }
-                }
-              }
-
-              // 4. Diagnostic error messages according to system state
-              const totalAtivos = currentList.filter((f) => f.ativo).length
-              if (totalAtivos === 0) {
-                handlePontoFailure('Nenhum funcionário ativo cadastrado no sistema.')
-                return
-              }
-
-              if (employeesWithBio.length === 0) {
-                handlePontoFailure(
-                  `Existem ${totalAtivos} funcionários cadastrados, mas nenhum com biometria facial processada. Utilize o QR Code ou recadastre a foto do colaborador.`,
-                )
-                return
-              }
-
-              let bestMatch: Funcionario | null = null
-              let highestSim = 0
-
-              if (currentEmbedding && currentEmbedding.length) {
-                for (const f of employeesWithBio) {
-                  const sim = cosineSimilarity(currentEmbedding, f.embedding)
-                  if (sim > highestSim) {
-                    highestSim = sim
-                    bestMatch = f
-                  }
-                }
-              }
-
-              // Match threshold: 0.52 for robust real-world lighting and camera variation
-              if (bestMatch && highestSim >= 0.52) {
-                await handlePontoSuccess(bestMatch, 'Facial')
-              } else {
-                handlePontoFailure(
-                  'Rosto não reconhecido. Centralize o rosto com boa iluminação ou utilize o crachá QR Code.',
-                )
-              }
-            }
-          } else {
-            setInstruction('position')
-          }
-        } else {
-          setFaceCentered(false)
-          setInstruction('position')
-        }
-      } catch (err) {
-        console.warn('Face loop error:', err)
-      }
-
-      setTimeout(() => {
-        requestAnimationFrame(runFaceLoop)
-      }, 150)
-    }
-
-    const animId = requestAnimationFrame(runFaceLoop)
-    return () => {
-      isRunning = false
-      cancelAnimationFrame(animId)
-    }
-  }, [mode, cameraActive, funcionarios, handlePontoSuccess, handlePontoFailure])
-
   // Process decoded QR with comprehensive matching and retrocompatibility
   const processDecodedQr = useCallback(
     async (decodedString: string) => {
@@ -845,9 +612,9 @@ export default function Index() {
     [funcionarios, handlePontoSuccess, handlePontoFailure],
   )
 
-  // QR Code scanning loop (in QR Mode) with multi-scale, ROI and contrast binarization
+  // QR Code scanning loop with multi-scale, ROI and contrast binarization
   useEffect(() => {
-    if (mode !== 'qr' || !cameraActive) return
+    if (!cameraActive) return
 
     let isRunning = true
     let scanTimeoutId: ReturnType<typeof setTimeout> | null = null
@@ -954,7 +721,7 @@ export default function Index() {
 
           if (decodedPayload && isScanningActiveRef.current && !processingLockRef.current) {
             processDecodedQr(decodedPayload)
-            return
+            // segue o loop: a próxima leitura funciona imediatamente após o feedback
           }
         }
       } catch (err) {
@@ -972,7 +739,7 @@ export default function Index() {
       isRunning = false
       if (scanTimeoutId) clearTimeout(scanTimeoutId)
     }
-  }, [mode, cameraActive, processDecodedQr])
+  }, [cameraActive, processDecodedQr])
 
   // Simulation fallback button for testing QR with sample badge
   const simulateSampleQr = (sampleCode: string) => {
@@ -1106,37 +873,12 @@ export default function Index() {
 
       {/* LEFT/CENTER: CAMERA KIOSK CAPTURE AREA (65% on desktop, ~60% on mobile) */}
       <div className="flex-1 relative flex flex-col items-center justify-center bg-slate-950 overflow-hidden min-h-[380px] lg:min-h-full">
-        {/* Mode Toggle Tabs on Top of Camera */}
+        {/* Camera Controls on Top of Camera */}
         <div className="absolute top-4 right-4 z-20 flex items-center bg-slate-900/80 backdrop-blur-md rounded-xl p-1 border border-slate-700/60 shadow-lg">
-          <button
-            onClick={() => {
-              setMode('face')
-              setInstruction('position')
-              setFaceCentered(false)
-            }}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === 'face'
-                ? 'bg-teal-600 text-white shadow-sm'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800'
-            }`}
-          >
-            <Camera className="w-4 h-4" />
-            <span>Face</span>
-          </button>
-          <button
-            onClick={() => {
-              setMode('qr')
-              setQrDetected(false)
-            }}
-            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              mode === 'qr'
-                ? 'bg-teal-600 text-white shadow-sm'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800'
-            }`}
-          >
+          <span className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-teal-600 text-white shadow-sm">
             <QrCode className="w-4 h-4" />
-            <span>QR Code</span>
-          </button>
+            <span>Crachá QR Code</span>
+          </span>
           <button
             type="button"
             onClick={toggleCameraFacingMode}
@@ -1207,93 +949,48 @@ export default function Index() {
           )}
 
           {/* OVERLAYS: When Session is ACTIVE */}
-          {cameraActive &&
-            isScanningActive &&
-            mode === 'face' &&
-            !successInfo &&
-            !errorMessage &&
-            !timeoutNotice && (
-              <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-                {/* Oval Face Guide */}
+          {cameraActive && isScanningActive && !successInfo && !errorMessage && !timeoutNotice && (
+            <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
+              {/* QR Scanning Bracket */}
+              <div
+                className={`relative w-[240px] h-[240px] md:w-[280px] md:h-[280px] rounded-2xl transition-all duration-300 ${
+                  qrDetected
+                    ? 'border-4 border-emerald-400'
+                    : 'border border-teal-400/40 shadow-[0_0_25px_rgba(20,184,166,0.25)]'
+                }`}
+              >
+                {/* 4 Corners brackets */}
                 <div
-                  className={`w-[240px] h-[310px] md:w-[280px] md:h-[360px] rounded-[50%] border-4 transition-all duration-300 ${
-                    faceCentered
-                      ? 'border-emerald-400 shadow-[0_0_25px_rgba(52,211,153,0.5)] animate-pulse-guide'
-                      : 'border-teal-400 shadow-[0_0_20px_rgba(20,184,166,0.35)]'
+                  className={`absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 rounded-tl-xl ${
+                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
                   }`}
                 />
-
-                {/* Liveness instruction strip */}
-                <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold tracking-wide flex items-center gap-2 shadow-xl">
-                  {instruction === 'position' && (
-                    <>
-                      <span className="w-2.5 h-2.5 rounded-full bg-teal-400 animate-ping" />
-                      <span>Posicione o rosto no centro da tela</span>
-                    </>
-                  )}
-                  {instruction === 'blink' && (
-                    <>
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
-                      <span className="text-amber-300 font-bold">Pisque os olhos, por favor</span>
-                    </>
-                  )}
-                  {instruction === 'processing' && (
-                    <>
-                      <Loader2 className="w-4 h-4 text-teal-400 animate-spin" />
-                      <span className="text-teal-300">Processando identificação biométrica...</span>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-
-          {cameraActive &&
-            isScanningActive &&
-            mode === 'qr' &&
-            !successInfo &&
-            !errorMessage &&
-            !timeoutNotice && (
-              <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-                {/* QR Scanning Bracket */}
                 <div
-                  className={`relative w-[240px] h-[240px] md:w-[280px] md:h-[280px] rounded-2xl transition-all duration-300 ${
-                    qrDetected
-                      ? 'border-4 border-emerald-400'
-                      : 'border border-teal-400/40 shadow-[0_0_25px_rgba(20,184,166,0.25)]'
+                  className={`absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 rounded-tr-xl ${
+                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
                   }`}
-                >
-                  {/* 4 Corners brackets */}
-                  <div
-                    className={`absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 rounded-tl-xl ${
-                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
-                    }`}
-                  />
-                  <div
-                    className={`absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 rounded-tr-xl ${
-                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
-                    }`}
-                  />
-                  <div
-                    className={`absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 rounded-bl-xl ${
-                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
-                    }`}
-                  />
-                  <div
-                    className={`absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 rounded-br-xl ${
-                      qrDetected ? 'border-emerald-400' : 'border-teal-400'
-                    }`}
-                  />
-                  {/* Animated scan line */}
-                  <div className="absolute inset-x-2 h-0.5 bg-teal-400/90 shadow-[0_0_12px_#14B8A6] animate-bounce top-1/2" />
-                </div>
-
-                {/* QR Instructions */}
-                <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold flex items-center gap-2 shadow-xl">
-                  <QrCode className="w-4 h-4 text-teal-400" />
-                  <span>Aponte o QR Code ou Crachá para a câmera</span>
-                </div>
+                />
+                <div
+                  className={`absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 rounded-bl-xl ${
+                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                  }`}
+                />
+                <div
+                  className={`absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 rounded-br-xl ${
+                    qrDetected ? 'border-emerald-400' : 'border-teal-400'
+                  }`}
+                />
+                {/* Animated scan line */}
+                <div className="absolute inset-x-2 h-0.5 bg-teal-400/90 shadow-[0_0_12px_#14B8A6] animate-bounce top-1/2" />
               </div>
-            )}
+
+              {/* QR Instructions */}
+              <div className="mt-6 px-5 py-2.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-slate-700 text-white text-xs md:text-sm font-semibold flex items-center gap-2 shadow-xl">
+                <QrCode className="w-4 h-4 text-teal-400" />
+                <span>Aponte o QR Code ou Crachá para a câmera</span>
+              </div>
+            </div>
+          )}
 
           {/* IDLE STATE: KIOSK WAITING FOR OPERATOR / COLLABORATOR BUTTON */}
           {cameraActive && !isScanningActive && !successInfo && !errorMessage && !timeoutNotice && (
@@ -1302,11 +999,7 @@ export default function Index() {
               <div className="relative mb-6">
                 <div className="w-32 h-32 md:w-40 md:h-40 rounded-full border border-teal-500/20 bg-teal-950/30 flex items-center justify-center animate-pulse">
                   <div className="w-24 h-24 md:w-28 md:h-28 rounded-full border border-teal-400/40 bg-slate-900/80 flex items-center justify-center shadow-2xl">
-                    {mode === 'face' ? (
-                      <Camera className="w-10 h-10 md:w-12 md:h-12 text-teal-400" />
-                    ) : (
-                      <QrCode className="w-10 h-10 md:w-12 md:h-12 text-teal-400" />
-                    )}
+                    <QrCode className="w-10 h-10 md:w-12 md:h-12 text-teal-400" />
                   </div>
                 </div>
               </div>
@@ -1321,7 +1014,7 @@ export default function Index() {
                 </h2>
                 <p className="text-xs md:text-sm text-slate-300 max-w-sm mx-auto leading-relaxed">
                   Para evitar registros acidentais de pessoas passando em frente ao totem, toque no
-                  botão abaixo antes de aproximar seu rosto ou crachá.
+                  botão abaixo antes de aproximar seu crachá.
                 </p>
               </div>
 
@@ -1340,9 +1033,7 @@ export default function Index() {
 
               <p className="mt-4 text-[11px] text-slate-400">
                 Modo selecionado:{' '}
-                <span className="text-teal-300 font-semibold">
-                  {mode === 'face' ? 'Reconhecimento Facial' : 'Crachá QR Code'}
-                </span>
+                <span className="text-teal-300 font-semibold">Crachá QR Code</span>
                 {' • '}Janela de 20 segundos
               </p>
             </div>
@@ -1436,9 +1127,7 @@ export default function Index() {
                         Matrícula: {successInfo.matricula}
                       </span>
                       <span className="px-2.5 py-0.5 rounded-full font-semibold text-[11px] bg-white/80 border border-slate-300">
-                        {successInfo.tipoEntrada === 'Facial'
-                          ? 'Reconhecimento Facial'
-                          : 'Crachá QR Code'}
+                        Crachá QR Code
                       </span>
                     </div>
 
@@ -1467,7 +1156,7 @@ export default function Index() {
         </div>
 
         {/* Quick QR Simulator bar on bottom of capture area (convenience for testing badges without physical print) */}
-        {mode === 'qr' && funcionarios.length > 0 && (
+        {funcionarios.length > 0 && (
           <div className="absolute bottom-3 inset-x-3 z-20 bg-slate-900/90 backdrop-blur-md rounded-xl p-2.5 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-300 font-medium flex items-center gap-1.5">
               <QrCode className="w-3.5 h-3.5 text-teal-400" />
@@ -1484,7 +1173,7 @@ export default function Index() {
                       setIsScanningActive(true)
                       isScanningActiveRef.current = true
                     }
-                    simulateSampleQr(f.qr_code)
+                    simulateSampleQr(f.qr_code || f.matricula || f.id)
                   }}
                   className="px-2.5 py-1 bg-slate-800 hover:bg-teal-600 text-slate-200 hover:text-white rounded-md text-[11px] font-medium transition-colors border border-slate-700"
                 >
@@ -1575,7 +1264,7 @@ export default function Index() {
 
           <p className="text-[11px] text-teal-800 leading-snug">
             {isScanningActive
-              ? `Janela de leitura aberta. Aproximação de rosto ou crachá autorizada (${sessionSecondsLeft}s restantes).`
+              ? `Janela de leitura aberta. Aproxime seu crachá QR Code (${sessionSecondsLeft}s restantes).`
               : 'O totem não computa automaticamente quem passa. Clique para liberar 1 leitura.'}
           </p>
 

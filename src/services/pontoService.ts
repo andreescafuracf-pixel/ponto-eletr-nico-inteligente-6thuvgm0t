@@ -1,16 +1,6 @@
 import pb from '@/lib/pocketbase/client'
 import type { Funcionario, PontoLog, PendingClockIn, TotemDevice } from '@/types/ponto'
 import { addPendingClockIn, getPendingClockIns, removePendingClockIn } from '@/lib/offlineQueue'
-import { parseEmbedding } from '@/lib/faceEngine'
-
-export function normalizeFuncionarioEmbedding(func: Funcionario): Funcionario {
-  if (!func) return func
-  const parsed = parseEmbedding(func.embedding)
-  return {
-    ...func,
-    embedding: parsed,
-  }
-}
 
 export function getDeviceOrigin(): string {
   if (typeof window === 'undefined') return 'web-totem-01'
@@ -137,7 +127,7 @@ async function fetchFuncionariosViaHttp(filter?: string): Promise<Funcionario[]>
 
   const data = await response.json()
   const items: Funcionario[] = data.items || []
-  return items.map(normalizeFuncionarioEmbedding)
+  return items
 }
 
 export async function fetchFuncionariosAtivos(): Promise<Funcionario[]> {
@@ -150,7 +140,7 @@ export async function fetchFuncionariosAtivos(): Promise<Funcionario[]> {
       sort: 'nome',
       requestKey: null, // Avoid auto-cancellation of concurrent queries
     })
-    return records.map(normalizeFuncionarioEmbedding)
+    return records
   } catch (sdkErr: any) {
     // If request was cancelled or 401/403 due to token hydration race, attempt authenticated HTTP fallback
     console.warn(
@@ -175,7 +165,7 @@ export async function fetchAllFuncionarios(): Promise<Funcionario[]> {
       sort: 'nome',
       requestKey: null, // Avoid auto-cancellation of concurrent queries
     })
-    return records.map(normalizeFuncionarioEmbedding)
+    return records
   } catch (sdkErr: any) {
     console.warn(
       'Tentativa via SDK falhou em fetchAllFuncionarios, usando fallback:',
