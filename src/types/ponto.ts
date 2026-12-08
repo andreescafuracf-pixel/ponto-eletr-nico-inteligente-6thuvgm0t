@@ -12,7 +12,7 @@ export interface Funcionario extends RecordModel {
   email_corporativo?: string
   telefone?: string
   foto_referencia?: string
-  embedding?: number[]
+
   qr_code: string
   ativo: boolean
   /** Jornada contratual semanal em horas decimais (ex.: 44). Vazio = padrão 44h (CLT). */

@@ -4,7 +4,7 @@
  *
  * Opera SOMENTE por leitura de QR Code / crachá: chime sonoro, card do tipo de
  * batida, anti-duplicata e modo quiosque, sem menus de navegação e sem permissão
- * de navegar para outras telas do sistema. O reconhecimento facial foi removido.
+ * de navegar para outras telas do sistema. Sem leitura facial e sem prova de vida.
  */
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
@@ -260,7 +260,20 @@ export default function TotemPublico() {
           }
         }
       } catch (err: any) {
-        setCameraError('Erro ao acessar a câmera do terminal. Verifique as permissões.')
+        // Mensagens específicas por tipo de falha, sem travar o totem
+        let msg = 'Erro ao acessar a câmera do terminal.'
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+          msg =
+            'Permissão de câmera negada. Permita o acesso à câmera nas configurações do navegador deste terminal.'
+        } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+          msg = 'Nenhuma câmera conectada foi encontrada neste terminal.'
+        } else if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
+          msg =
+            'A câmera já está sendo usada por outro aplicativo ou aba. Feche-o e o totem reconecta sozinho.'
+        } else if (err?.name === 'OverconstrainedError') {
+          msg = 'Configuração de vídeo incompatível com a câmera deste terminal.'
+        }
+        setCameraError(msg)
         setCameraActive(false)
         // Tenta religar a câmera automaticamente em alguns segundos
         if (!restartTimeoutRef.current && totemValid) {

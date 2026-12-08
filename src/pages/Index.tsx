@@ -443,7 +443,7 @@ export default function Index() {
       processingLockRef.current = true
       playErrorTone()
       setErrorMessage(msg)
-      // Close scan window so unauthorized face/qr doesn't loop forever
+      // Encerra a sessão de leitura para que um QR não autorizado não fique em loop
       stopScanSession('manual')
 
       setTimeout(() => {
@@ -588,7 +588,7 @@ export default function Index() {
           )
           return
         }
-        await handlePontoSuccess(matched, 'QR')
+        await handlePontoSuccess(matched)
       } else {
         // Check if an inactive employee matches
         const inactive = funcionarios.find(
