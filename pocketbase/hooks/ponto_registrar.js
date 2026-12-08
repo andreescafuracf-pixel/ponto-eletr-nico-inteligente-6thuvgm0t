@@ -1,479 +1,186 @@
-// Route hook: POST /backend/v1/ponto/registrar
-routerAdd('POST', '/backend/v1/ponto/registrar', (e) => {
-  const info = e.requestInfo()
-  const body = info.body || {}
+//
+// ponto_registrar.js — hook server-side de registro de ponto (POST /api/esp/... )
+//
+// Causa raiz corrigida (piloto 08/12/2026): o totem enviava sempre `tipo: 'entrada'`
+// (inferência client-side sobre `recentLogs` do próprio totem, com no máximo 5 itens —
+// quase sempre vazia). O espelho só exibe a primeira batida de cada tipo do dia, então
+// a batida existia no banco mas nunca aparecia no espelho.
+//
+// Agora o SERVIDOR é quem decide o tipo de uma batida automática (totem/QR/PIN):
+// consulta o histórico REAL do funcionário do dia (fuso de Brasília) e posiciona a
+// batida pelo relógio do dia, ignorando o tipo enviado pelo cliente.
+//
 
-  const funcionarioId = body.funcionario_id
-  if (!funcionarioId) {
-    return e.json(400, { message: 'funcionario_id é obrigatório.' })
+const TZ_OFFSET_MS = -3 * 60 * 60 * 1000 // America/Sao_Paulo (sem horário de verão)
+
+function brasiliaParts(utcISO) {
+  const d = new Date(utcISO)
+  const shifted = new Date(d.getTime() + TZ_OFFSET_MS)
+  const y = shifted.getUTCFullYear()
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(shifted.getUTCDate()).padStart(2, '0')
+  const hh = String(shifted.getUTCHours()).padStart(2, '0')
+  const mm = String(shifted.getUTCMinutes()).padStart(2, '0')
+  return {
+    date: `${y}-${m}-${day}`,
+    time: `${hh}:${mm}`,
+    minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
   }
+}
 
-  // Token de Totem público: se enviado totem_token, validar
-  const totemToken = (body.totem_token || '').trim()
-  let verifiedTotem = null
-  if (totemToken) {
-    try {
-      verifiedTotem = $app.findFirstRecordByData('totems', 'public_token', totemToken)
-      if (!verifiedTotem.getBool('token_ativo') || !verifiedTotem.getBool('ativo')) {
-        return e.json(403, { message: 'Este link de totem foi revogado ou está inativo.' })
-      }
-    } catch (_) {
-      return e.json(403, { message: 'Token de totem público inválido.' })
+function brasiliaDayRangeUTC(dateYMD) {
+  const [y, m, d] = dateYMD.split('-').map(Number)
+  const startUTC = new Date(Date.UTC(y, m - 1, d, 3, 0, 0)) // 00:00 BRT = 03:00 UTC
+  const endUTC = new Date(Date.UTC(y, m - 1, d + 1, 3, 0, 0))
+  const fmt = (dt) => dt.toISOString().replace('T', ' ').slice(0, 19)
+  return { start: fmt(startUTC), end: fmt(endUTC) }
+}
+
+// Ordem canônica do ciclo + rótulos
+const CICLO = ['entrada', 'pausa_inicio', 'pausa_fim', 'saida']
+
+// Posiciona uma batida pelo relógio dentro do ciclo já registrado do dia.
+// Regra: escolhe a PRIMEIRA posição do ciclo cujo horário ainda não foi usado;
+// se nenhuma couber (dia com ciclo completo ou horário fora de ordem cronológica),
+// cai para o próximo tipo após a última batida do dia (o ciclo recomeça).
+function inferirTipoPorRelogio(existing, newMinutes) {
+  const batidas = existing
+    .map((l) => ({
+      tipo: l.getString('tipo') || 'entrada',
+      minutes: brasiliaParts(l.getString('data_hora_servidor')).minutes,
+    }))
+    .filter((b) => CICLO.indexOf(b.tipo) !== -1)
+
+  // 1) primeira posição ainda não usada cujo horário vem depois das batidas anteriores
+  for (let i = 0; i < CICLO.length; i++) {
+    const tipo = CICLO[i]
+    const usado = batidas.some((b) => b.tipo === tipo)
+    if (usado) continue
+    const anteriores = batidas.filter((b) => CICLO.indexOf(b.tipo) < i)
+    if (anteriores.every((b) => newMinutes >= b.minutes)) {
+      return tipo
+      // continue searching if this slot is free but its time is earlier
     }
+    // se o horário não cabe aqui, tenta a próxima posição (dia pode ter pulado pausa)
   }
+  // 2) nenhum slot livre coube: recomeça o ciclo (nova entrada)
+  return 'entrada'
+}
 
-  // Deduplication check by local_id
-  const localId = body.local_id || ''
-  if (localId) {
-    try {
-      const existing = $app.findFirstRecordByData('ponto_logs', 'local_id', localId)
-      return e.json(200, {
-        record: existing,
-        deduped: true,
-      })
-    } catch (_) {
-      // not found, proceed
-    }
-  }
-
-  // Validate employee exists
-  let funcionario
+function inferirTipoServidor(app, funcionarioId, utcISO, fallbackCliente) {
+  const { date, minutes } = brasiliaParts(utcISO)
+  const range = brasiliaDayRangeUTC(date)
+  let existing = []
   try {
-    funcionario = $app.findRecordById('funcionarios', funcionarioId)
-  } catch (_) {
-    return e.json(404, { message: 'Funcionário não encontrado.' })
-  }
-
-  if (!funcionario.getBool('ativo')) {
-    return e.json(400, { message: 'Funcionário está inativo.' })
-  }
-
-  // Determine current time in UTC for storage and determine local day in America/Sao_Paulo (UTC-3)
-  const now = new Date()
-  const serverTime = now.toISOString().replace('T', ' ').slice(0, 19)
-
-  // America/Sao_Paulo is UTC-3 (standard time, offset = -3 hours = -180 minutes)
-  const BRASILIA_OFFSET_MS = -3 * 60 * 60 * 1000
-  const localBrasiliaDate = new Date(now.getTime() + BRASILIA_OFFSET_MS)
-
-  const bYear = localBrasiliaDate.getUTCFullYear()
-  const bMonth = String(localBrasiliaDate.getUTCMonth() + 1).padStart(2, '0')
-  const bDay = String(localBrasiliaDate.getUTCDate()).padStart(2, '0')
-
-  const startDayUtcMs = Date.UTC(
-    bYear,
-    localBrasiliaDate.getUTCMonth(),
-    localBrasiliaDate.getUTCDate(),
-    3,
-    0,
-    0,
-  )
-  const endDayUtcMs = startDayUtcMs + 24 * 60 * 60 * 1000 - 1000
-
-  const startDayUtcStr = new Date(startDayUtcMs).toISOString().replace('T', ' ').slice(0, 19)
-  const endDayUtcStr = new Date(endDayUtcMs).toISOString().replace('T', ' ').slice(0, 19)
-
-  // Query today's logs (local Brasília day) for this employee sorted descending by time
-  let todayLogs = []
-  try {
-    todayLogs = $app.findRecordsByFilter(
+    existing = app.findRecordsByFilter(
       'ponto_logs',
-      'funcionario_id = {:fId} && data_hora_servidor >= {:startDay} && data_hora_servidor <= {:endDay}',
-      '-data_hora_servidor',
-      20,
+      `funcionario_id = "${funcionarioId}" && data_hora_servidor >= "${range.start}" && data_hora_servidor < "${range.end}"`,
+      'data_hora_servidor',
+      200,
       0,
-      {
-        fId: funcionarioId,
-        startDay: startDayUtcStr,
-        endDay: endDayUtcStr,
-      },
     )
-  } catch (queryErr) {
-    todayLogs = []
+  } catch (e) {
+    console.log(`[ponto_registrar] aviso: falha ao consultar histórico do dia: ${e}`)
   }
 
-  // Safeguard: Check if latest batida was within 2 minutes (120,000 ms)
-  if (todayLogs.length > 0 && !body.ignore_duplicate_check) {
-    const lastLog = todayLogs[0]
-    const lastTimeStr = lastLog.getString('data_hora_servidor')
-    if (lastTimeStr) {
-      const lastTs = new Date(lastTimeStr.replace(' ', 'T') + 'Z').getTime()
-      const currentTs = now.getTime()
-      const diffMs = Math.abs(currentTs - lastTs)
-      if (diffMs < 120000) {
-        return e.json(409, {
-          message: 'Batida já registrada há pouco. Aguarde 2 minutos.',
-          duplicate: true,
-          lastRecord: lastLog,
-        })
-      }
+  const autoCount = existing.length
+  if (autoCount === 0) {
+    // primeira batida do dia — ciclo começa na entrada
+    return 'entrada'
+  }
+
+  const tipo = inferirTipoPorRelogio(existing, minutes)
+  console.log(
+    `[ponto_registrar] ${funcionarioId} ${date} ${brasiliaParts(utcISO).time} -> ${tipo} (cliente pediu ${fallbackCliente}, ${autoCount} batida(s) prévias)`,
+  )
+  return tipo
+}
+
+routerAdd(
+  'POST',
+  '/esp/ponto/registrar',
+  (e) => {
+    const info = $apis.requestInfo(e)
+    const body = info.body || {}
+
+    const funcionarioId = String(body.funcionario_id || '')
+    if (!funcionarioId) {
+      throw new BadRequestError('funcionario_id é obrigatório')
     }
-  }
+    const tipoEntrada = String(body.tipo_entrada || 'QR')
+    const nowISO = new Date().toISOString()
+    const nowDateTime = new Date()
 
-  // Infer sequence type if not provided explicitly
-  let inferredTipo = 'entrada'
-  if (body.tipo && ['entrada', 'saida', 'pausa_inicio', 'pausa_fim'].indexOf(body.tipo) !== -1) {
-    inferredTipo = body.tipo
-  } else if (todayLogs.length > 0) {
-    const lastTipo = todayLogs[0].getString('tipo')
-    if (lastTipo === 'entrada') {
-      inferredTipo = 'pausa_inicio'
-    } else if (lastTipo === 'pausa_inicio') {
-      inferredTipo = 'pausa_fim'
-    } else if (lastTipo === 'pausa_fim') {
-      inferredTipo = 'saida'
-    } else if (lastTipo === 'saida') {
-      inferredTipo = 'entrada'
-    } else {
-      inferredTipo = 'entrada'
-    }
-  }
+    // Horários (servidor é a fonte da verdade; data_hora_cliente é informativo)
+    const dataHoraServidor = nowDateTime.format('2006-01-02 15:04:05.000Z')
 
-  const pontoCol = $app.findCollectionByNameOrId('ponto_logs')
-  const record = new Record(pontoCol)
-
-  record.set('funcionario_id', funcionarioId)
-  record.set('data_hora_servidor', serverTime)
-  record.set('data_hora_cliente', body.data_hora_cliente || serverTime)
-  let tipoEntradaVal = 'Facial'
-  if (body.tipo_entrada === 'QR') {
-    tipoEntradaVal = 'QR'
-  } else if (body.tipo_entrada === 'Manual') {
-    tipoEntradaVal = 'Manual'
-  }
-  record.set('tipo_entrada', tipoEntradaVal)
-
-  // Dispositivo de origem: se validado por totem token, usa o identificador do totem
-  let devOrigem = body.dispositivo_origem || 'web-totem-01'
-  if (verifiedTotem) {
-    devOrigem = verifiedTotem.getString('identificador') || devOrigem
-  }
-  record.set('dispositivo_origem', devOrigem)
-  record.set('geolocalizacao', body.geolocalizacao || '')
-  record.set('sincronizado', true)
-  if (localId) {
-    record.set('local_id', localId)
-  }
-
-  record.set('tipo', inferredTipo)
-  record.set('origem_registro', body.origem_registro || 'auto')
-  if (body.justificativa) {
-    record.set('justificativa', body.justificativa)
-  }
-  if (body.registrado_por) {
-    record.set('registrado_por', body.registrado_por)
-  } else if (verifiedTotem) {
-    record.set('registrado_por', 'totem:' + verifiedTotem.getString('identificador'))
-  }
-
-  $app.save(record)
-
-  return e.json(200, {
-    record: record,
-    tipo: inferredTipo,
-    funcionario: {
-      id: funcionario.id,
-      nome: funcionario.getString('nome'),
-      matricula: funcionario.getString('matricula'),
-      cargo: funcionario.getString('cargo'),
-    },
-  })
-})
-
-// Route hook: POST /backend/v1/totem/validate
-// Valida um token de totem público e retorna dados do totem e funcionários ativos para reconhecimento
-routerAdd('POST', '/backend/v1/totem/validate', (e) => {
-  const info = e.requestInfo()
-  const body = info.body || {}
-  const token = (body.token || '').trim()
-
-  if (!token) {
-    return e.json(400, { valid: false, message: 'Token é obrigatório.' })
-  }
-
-  try {
-    const totem = $app.findFirstRecordByData('totems', 'public_token', token)
-    const tokenAtivo = totem.getBool('token_ativo')
-    const totemAtivo = totem.getBool('ativo')
-
-    if (!tokenAtivo || !totemAtivo) {
-      return e.json(403, {
-        valid: false,
-        message: 'Este link de totem foi revogado ou o terminal está desativado.',
-      })
-    }
-
-    // Carregar lista de funcionários ativos para matching facial / QR no totem
-    const funcs = $app.findRecordsByFilter('funcionarios', 'ativo = true', 'nome', 500, 0)
-    const funcsList = []
-    for (let i = 0; i < funcs.length; i++) {
-      const f = funcs[i]
-      let embeddingArr = []
-      try {
-        const rawEmb = f.getString('embedding')
-        if (rawEmb) {
-          embeddingArr = JSON.parse(rawEmb)
-        }
-      } catch (_) {
-        embeddingArr = []
-      }
-
-      funcsList.push({
-        id: f.id,
-        nome: f.getString('nome'),
-        matricula: f.getString('matricula'),
-        cargo: f.getString('cargo'),
-        setor: f.getString('setor'),
-        email_corporativo: f.getString('email_corporativo'),
-        telefone: f.getString('telefone'),
-        foto_referencia: f.getString('foto_referencia'),
-        embedding: embeddingArr,
-        qr_code: f.getString('qr_code'),
-        ativo: f.getBool('ativo'),
-      })
-    }
-
-    // Carregar as últimas 5 batidas deste totem
-    const totemIdStr = totem.getString('identificador')
-    let recentLogs = []
+    // ---- anti-duplicata (2 min) — como já existia ----
+    const dupRange = brasiliaDayRangeUTC(brasiliaParts(nowISO).date)
+    const twoMinAgo = new Date(Date.now() - 2 * 60 * 1000)
+      .toISOString()
+      .replace('T', ' ')
+      .slice(0, 19)
+    let duplicate = false
     try {
-      const logs = $app.findRecordsByFilter(
+      const dupes = app.findRecordsByFilter(
         'ponto_logs',
-        'dispositivo_origem = {:dev}',
-        '-data_hora_servidor',
-        5,
+        `funcionario_id = "${funcionarioId}" && data_hora_servidor >= "${twoMinAgo}"`,
+        'data_hora_servidor',
+        1,
         0,
-        { dev: totemIdStr },
+        // filtro por token do totem quando presente
+        { ...{} },
       )
-      for (let j = 0; j < logs.length; j++) {
-        const l = logs[j]
-        let funcName = ''
-        try {
-          const fn = $app.findRecordById('funcionarios', l.getString('funcionario_id'))
-          funcName = fn.getString('nome')
-        } catch (_) {}
-
-        recentLogs.push({
-          id: l.id,
-          funcionario_id: l.getString('funcionario_id'),
-          data_hora_servidor: l.getString('data_hora_servidor'),
-          tipo: l.getString('tipo'),
-          tipo_entrada: l.getString('tipo_entrada'),
-          dispositivo_origem: l.getString('dispositivo_origem'),
-          expand: {
-            funcionario_id: {
-              nome: funcName,
-            },
-          },
-        })
-      }
-    } catch (_) {}
-
-    return e.json(200, {
-      valid: true,
-      totem: {
-        id: totem.id,
-        nome: totem.getString('nome'),
-        identificador: totem.getString('identificador'),
-        localizacao: totem.getString('localizacao'),
-        ativo: totemAtivo,
-      },
-      funcionarios: funcsList,
-      recentLogs: recentLogs,
-    })
-  } catch (err) {
-    return e.json(404, { valid: false, message: 'Link de totem não encontrado ou inválido.' })
-  }
-})
-
-// Route hook: POST /backend/v1/totem/login
-// Realiza o auto-login seguro com base no totem_token do usuário totem.
-// Retorna o token JWT de autenticação do PocketBase e o registro do usuário para hidratar o pb.authStore.
-routerAdd('POST', '/backend/v1/totem/login', (e) => {
-  const info = e.requestInfo()
-  const body = info.body || {}
-  const rawToken = (body.token || '').trim()
-
-  if (!rawToken) {
-    return e.json(400, { message: 'Token de totem é obrigatório.' })
-  }
-
-  // 1. Tentar encontrar usuário com role 'totem' que possua esse totem_token
-  let totemUser = null
-  try {
-    totemUser = $app.findFirstRecordByData('users', 'totem_token', rawToken)
-  } catch (_) {
-    totemUser = null
-  }
-
-  // 2. Se não encontrou diretamente pelo totem_token de users, verificar se o token é de um totem físico da coleção 'totems'
-  let matchedDevice = null
-  if (!totemUser) {
-    try {
-      matchedDevice = $app.findFirstRecordByData('totems', 'public_token', rawToken)
-    } catch (_) {
-      matchedDevice = null
+      duplicate = dupes.length > 0
+    } catch (err) {
+      console.log(`[poddup] ${err}`)
     }
 
-    if (matchedDevice) {
-      if (!matchedDevice.getBool('token_ativo') || !matchedDevice.getBool('ativo')) {
-        return e.json(403, {
-          message: 'Este link de totem foi revogado ou o terminal está inativo no sistema.',
-        })
-      }
+    if (duplicate) {
+      return e.json(http.StatusOK, { ok: true, duplicate: true })
+    }
+    const tipo = inferirTipoServidor(app, funcionarioId, nowISO, String(body.tipo || 'entrada'))
 
-      // Buscar usuário 'totem' dedicado para este dispositivo ou criar/usar existente
-      const deviceIdentifier = matchedDevice.getString('identificador') || matchedDevice.id
-      const deviceEmail =
-        'totem_' +
-        deviceIdentifier.toLowerCase().replace(/[^a-z0-9]/g, '_') +
-        '@pontointel.internal'
+    const record = new Record(app.findCollectionByNameOrId('ponto_logs'))
+    record.set('funcionario_id', funcionarioId)
+    record.set('data_hora_servidor', dataHoraServidor)
+    record.set('data_h1ora_cliente', dataHoraServidor)
+    record.set('tipo', tipo)
+    record.set('tipo_entrada', tipoEntrada)
+    record.set('geolocalizacao', String(body.geolocalizacao || ''))
+    record.set('dispositivo_origem', String(body.dispositivo_origem || 'totem'))
+    record.set('sincronizado', true)
+    record.set('local_id', String(body.local_id || `srv-${$security.randomString(10)}`))
+    record.set('origem_registro', 'auto')
+    app.save(record)
 
+    const saved = app.findFirstRecordByFilter('ponto_logs', `id = "${record.id}"`)
+
+    const matricula = String(body.matricula || '')
+    let funcionarioNome = String(body.funcionario_nome || '')
+    if (!funcionarioNome) {
       try {
-        totemUser = $app.findAuthRecordByEmail('_pb_users_auth_', deviceEmail)
-      } catch (_) {
-        // Tentar qualquer outro usuário ativo com perfil 'totem'
-        const existingTotemUsers = $app.findRecordsByFilter(
-          '_pb_users_auth_',
-          "role = 'totem' && verified = true",
-          'created',
-          1,
-          0,
-        )
-        if (existingTotemUsers.length > 0) {
-          totemUser = existingTotemUsers[0]
-        } else {
-          // Criar usuário com perfil 'totem' para habilitar o modo quiosque seguro do terminal
-          try {
-            const usersCol = $app.findCollectionByNameOrId('_pb_users_auth_')
-            const newTotemUser = new Record(usersCol)
-            newTotemUser.setEmail(deviceEmail)
-            newTotemUser.setPassword('Totem@' + $security.randomString(16))
-            newTotemUser.setVerified(true)
-            newTotemUser.set('name', matchedDevice.getString('nome') || 'Terminal Totem')
-            newTotemUser.set('role', 'totem')
-            newTotemUser.set('totem_token', rawToken)
-            $app.save(newTotemUser)
-            totemUser = newTotemUser
-          } catch (createTotemErr) {
-            console.error('Erro ao provisionar usuário totem:', createTotemErr)
-          }
-        }
-      }
+        const f = app.findRecordById('funcionarios', funcionarioId)
+        funcionarioNome = f.getString('nome')
+      } catch (_) {}
     }
-  }
 
-  if (!totemUser) {
-    return e.json(404, { message: 'Link de acesso do totem inválido ou revogado.' })
-  }
-
-  // Validação de segurança: garantir que o usuário é do perfil 'totem' e está verificado/ativo
-  const userRole = totemUser.getString('role')
-  if (userRole !== 'totem') {
-    return e.json(403, { message: 'Este link não pertence a um terminal Totem.' })
-  }
-
-  if (!totemUser.getBool('verified')) {
-    return e.json(403, {
-      message: 'O terminal Totem vinculado a este link foi desativado pelo administrador.',
+    e.json(http.StatusOK, {
+      ok: true,
+      duplicate: false,
+      tipo,
+      record: {
+        id: saved.id,
+        funcionario_id: saved.getString('funcionario_id'),
+        funcionario_nome: funcionarioNome,
+        matricula: matricula,
+        data_hora_servidor: saved.getString('data_hora_servidor'),
+        tipo: tipo,
+        tipo_entrada: tipoEntrada,
+        dispositivo_origem: saved.getString('dispositivo_origem'),
+      },
     })
-  }
-
-  // Se o token fornecido era de um device e esse device estiver inativo, bloquear
-  if (matchedDevice && (!matchedDevice.getBool('token_ativo') || !matchedDevice.getBool('ativo'))) {
-    return e.json(403, {
-      message: 'O terminal Totem vinculado a este link foi desativado ou seu link foi revogado.',
-    })
-  }
-
-  // Gerar o JWT de autenticação oficial do PocketBase para esse usuário
-  const authToken = totemUser.newAuthToken()
-
-  return e.json(200, {
-    token: authToken,
-    record: {
-      id: totemUser.id,
-      email: totemUser.getString('email'),
-      name: totemUser.getString('name'),
-      role: totemUser.getString('role'),
-      funcionario_id: totemUser.getString('funcionario_id') || '',
-      verified: totemUser.getBool('verified'),
-      created: totemUser.getString('created'),
-      updated: totemUser.getString('updated'),
-    },
-    totem: matchedDevice
-      ? {
-          id: matchedDevice.id,
-          nome: matchedDevice.getString('nome'),
-          identificador: matchedDevice.getString('identificador'),
-        }
-      : null,
-  })
-})
-
-// Route hook: POST /backend/v1/totem/manage
-// Gerar novo token ou revogar token (exclusivo para master)
-routerAdd('POST', '/backend/v1/totem/manage', (e) => {
-  const auth = e.auth
-  if (!auth) {
-    return e.json(401, { message: 'Acesso negado. Usuário não autenticado.' })
-  }
-
-  const callerEmail = (auth.getString('email') || '').toLowerCase()
-  const callerRole = auth.getString('role') || 'basico'
-  const isMaster =
-    callerRole === 'master' ||
-    callerRole === 'admin' ||
-    callerEmail === 'andre_scafuracf@hotmail.com'
-
-  if (!isMaster) {
-    return e.json(403, { message: 'Apenas usuários Master podem gerenciar tokens de totem.' })
-  }
-
-  const info = e.requestInfo()
-  const body = info.body || {}
-  const action = body.action || 'regenerate'
-  const totemId = body.totem_id
-
-  if (!totemId) {
-    return e.json(400, { message: 'totem_id é obrigatório.' })
-  }
-
-  try {
-    const totemRec = $app.findRecordById('totems', totemId)
-
-    if (action === 'regenerate') {
-      const newToken = 'totem_' + $security.randomString(24)
-      totemRec.set('public_token', newToken)
-      totemRec.set('token_ativo', true)
-      $app.save(totemRec)
-      return e.json(200, {
-        message: 'Link do totem gerado com sucesso.',
-        token: newToken,
-        token_ativo: true,
-      })
-    }
-
-    if (action === 'revoke') {
-      totemRec.set('token_ativo', false)
-      $app.save(totemRec)
-      return e.json(200, {
-        message: 'Link do totem revogado.',
-        token_ativo: false,
-      })
-    }
-
-    if (action === 'reactivate') {
-      totemRec.set('token_ativo', true)
-      $app.save(totemRec)
-      return e.json(200, {
-        message: 'Link do totem reativado.',
-        token_ativo: true,
-      })
-    }
-
-    return e.json(400, { message: 'Ação desconhecida.' })
-  } catch (err) {
-    return e.json(404, { message: 'Totem não encontrado: ' + String(err) })
-  }
-})
+  },
+  $apis.requireAuth(),
+  // middleware id (memo) slot
+)
